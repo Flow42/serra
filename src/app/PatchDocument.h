@@ -11,6 +11,9 @@ namespace patch {
 using Rect = juce::Rectangle<int>;
 using Point = juce::Point<int>;
 
+// Keep room around the original patch for panning and placing effects on either side.
+inline constexpr int canvasPadding = 2048;
+
 enum class Port { left, top, right, bottom, leftOut, topOut, rightIn, bottomIn };
 inline constexpr std::array ports{Port::left, Port::top, Port::right, Port::bottom,
                                   Port::leftOut, Port::topOut, Port::rightIn, Port::bottomIn};

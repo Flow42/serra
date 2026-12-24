@@ -34,7 +34,7 @@ juce::PopupMenu PatchCanvas::addMenu(Point position) {
                 canvas->mPlacement = id;
                 canvas->mPlacementPressed = false;
                 canvas->mPointer = position;
-                for (auto& [widget, editor] : canvas->mEditors) editor->setInterceptsMouseClicks(false, false);
+                canvas->setControlsInteractive(false);
                 canvas->grabKeyboardFocus();
                 canvas->repaintPatch();
             }
@@ -128,7 +128,8 @@ void PatchCanvas::showContext(int id, Point position, bool atPointer) {
         menu.addItem("Delete selected widgets", [owner] { if (auto* c = owner.getComponent()) c->removeSelected(); });
     auto options = juce::PopupMenu::Options().withTargetComponent(this);
     options = atPointer ? options.withMousePosition()
-                        : options.withTargetScreenArea(juce::Rectangle<int>{}.withPosition(localPointToGlobal(position)));
+                        : options.withTargetScreenArea(juce::Rectangle<int>{}.withPosition(
+                              localPointToGlobal(position.transformedBy(patchTransform()))));
     menu.showMenuAsync(options);
 }
 
@@ -154,12 +155,12 @@ std::optional<PatchCanvas::Endpoint> PatchCanvas::portAt(Point point) const {
     const auto* viewport = findParentComponentOfClass<juce::Viewport>();
     for (const auto& widget : mDocument.widgets) {
         if (!isTopLevel(widget.id)) continue;
-        if (viewport && widget.isEndpoint() == viewport->getViewArea().contains(point)) continue;
+        if (viewport && widget.isEndpoint() == viewport->getViewArea().contains(point.transformedBy(patchTransform()))) continue;
         for (const auto port : ports) {
             if (isOutputPort(port) ? !widget.hasOutput() : !widget.hasInput()) continue;
             if (widget.isEndpoint() && displayPort({widget.id, port}) != port) continue;
             const Endpoint endpoint{widget.id, port};
-            const auto distance = portPosition(endpoint).getDistanceFrom(point.toFloat());
+            const auto distance = portPosition(endpoint).getDistanceFrom(point.toFloat()) * (widget.isEndpoint() ? mZoom : 1.0f);
             if (distance < best) {
                 best = distance;
                 nearest = endpoint;
@@ -179,8 +180,39 @@ int PatchCanvas::widgetAt(Point point) const {
     return 0;
 }
 
+Point PatchCanvas::eventPosition(const juce::MouseEvent& event) {
+    return event.getEventRelativeTo(this).position.transformedBy(patchTransform().inverted()).roundToInt();
+}
+
+void PatchCanvas::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) {
+    // Events from an editor bubble up and also reach our recursive mouse listener.
+    if (event.eventComponent != this) return;
+    if (event.mods.isShiftDown() || juce::approximatelyEqual(wheel.deltaY, 0.0f)) {
+        Component::mouseWheelMove(event, wheel);
+        return;
+    }
+    if (auto* view = findParentComponentOfClass<juce::Viewport>())
+        zoomAround(mZoom * std::exp(wheel.deltaY * 0.9f), event.getEventRelativeTo(view).getPosition());
+}
+
+void PatchCanvas::mouseMagnify(const juce::MouseEvent& event, float factor) {
+    if (event.eventComponent == this)
+        if (auto* view = findParentComponentOfClass<juce::Viewport>())
+            zoomAround(mZoom * factor, event.getEventRelativeTo(view).getPosition());
+}
+
 void PatchCanvas::mouseDown(const juce::MouseEvent& event) {
-    const auto point = event.getEventRelativeTo(this).getPosition();
+    if (event.mods.isMiddleButtonDown()) {
+        if (mGesture.kind == Drag::none && (event.originalComponent == this || isParentOf(event.originalComponent))) {
+            if (const auto* view = findParentComponentOfClass<juce::Viewport>()) {
+                mPan = Pan{view->getViewPosition(), event.getScreenPosition()};
+                grabKeyboardFocus();
+                setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+            }
+        }
+        return;
+    }
+    const auto point = eventPosition(event);
     mPointer = point;
     const auto port = portAt(point);
     const int id = port ? port->id : widgetAt(point);
@@ -250,7 +282,16 @@ void PatchCanvas::mouseDown(const juce::MouseEvent& event) {
 }
 
 void PatchCanvas::mouseDrag(const juce::MouseEvent& event) {
-    const auto point = event.getEventRelativeTo(this).getPosition();
+    if (mPan) {
+        if (auto* view = findParentComponentOfClass<juce::Viewport>()) {
+            const auto local = event.getEventRelativeTo(view).getPosition();
+            view->setViewPosition(mPan->origin + mPan->pointer - event.getScreenPosition());
+            mPointer = viewToPatch(local);
+            mHover = portAt(mPointer);
+        }
+        return;
+    }
+    const auto point = eventPosition(event);
     mPointer = point;
     if (mGesture.kind == Drag::none) {
         if (!mDraft && mPlacement.empty()) return;
@@ -261,7 +302,7 @@ void PatchCanvas::mouseDrag(const juce::MouseEvent& event) {
     if (!mGesture.moved && point.getDistanceFrom(mGesture.start) < 4.0) return;
     mGesture.moved = true;
     if (auto* viewport = findParentComponentOfClass<juce::Viewport>()) {
-        const auto local = viewport->getLocalPoint(this, point);
+        const auto local = event.getEventRelativeTo(viewport).getPosition();
         viewport->autoScroll(local.x, local.y, 24, 12);
     }
 
@@ -294,24 +335,30 @@ void PatchCanvas::mouseDrag(const juce::MouseEvent& event) {
 }
 
 void PatchCanvas::mouseUp(const juce::MouseEvent& event) {
+    if (mPan) {
+        mPan.reset();
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        mouseMove(event);
+        return;
+    }
     if (event.mods.isPopupMenu()) return;
     if (!mPlacement.empty() && mPlacementPressed) {
-        const auto point = event.getEventRelativeTo(this).getPosition();
+        const auto point = eventPosition(event);
         const auto type = std::exchange(mPlacement, {});
         mPlacementPressed = false;
-        for (auto& [id, editor] : mEditors) editor->setInterceptsMouseClicks(true, true);
+        setControlsInteractive(true);
         addWidget(type, point);
         repaintPatch();
         return;
     }
     if (mDraft && event.mouseWasDraggedSinceMouseDown()) {
-        const auto target = portAt(event.getEventRelativeTo(this).getPosition());
+        const auto target = portAt(eventPosition(event));
         if (target && compatible(*mDraft, *target)) connect(*mDraft, *target);
         return;
     }
     if (mGesture.kind == Drag::none) return;
     if (mGesture.kind == Drag::member && mGesture.detach >= 1.0f)
-        detachMember(event.getEventRelativeTo(this).getPosition());
+        detachMember(eventPosition(event));
     auto before = std::move(mGesture.before);
     const bool routingChanged = mGesture.kind == Drag::member && mGesture.moved;
     mGesture = {};
@@ -322,7 +369,7 @@ void PatchCanvas::mouseUp(const juce::MouseEvent& event) {
 }
 
 void PatchCanvas::mouseMove(const juce::MouseEvent& event) {
-    mPointer = event.getEventRelativeTo(this).getPosition();
+    mPointer = eventPosition(event);
     const auto previous = mHover;
     mHover = portAt(mPointer);
     if (mHover != previous || mDraft || !mPlacement.empty()) repaintPatch();
@@ -433,6 +480,11 @@ void PatchCanvas::detachMember(Point position) {
 bool PatchCanvas::keyPressed(const juce::KeyPress& key) {
     const int code = key.getKeyCode();
     const auto mods = key.getModifiers();
+    if (commandDown(mods)) {
+        if (code == '+' || code == '=' || code == juce::KeyPress::numberPadAdd) { setZoom(mZoom * 1.2f); return true; }
+        if (code == '-' || code == juce::KeyPress::numberPadSubtract) { setZoom(mZoom / 1.2f); return true; }
+        if (code == '0' || code == juce::KeyPress::numberPad0) { setZoom(1.0f); return true; }
+    }
     if (commandDown(mods) && (key.getTextCharacter() == 'z' || key.getTextCharacter() == 'Z' || code == 'Z' || code == 'z')) {
         if (mods.isShiftDown()) redo(); else undo();
         return true;
@@ -444,7 +496,7 @@ bool PatchCanvas::keyPressed(const juce::KeyPress& key) {
     if (code == juce::KeyPress::returnKey && !mPlacement.empty()) {
         const auto type = std::exchange(mPlacement, {});
         mPlacementPressed = false;
-        for (auto& [id, editor] : mEditors) editor->setInterceptsMouseClicks(true, true);
+        setControlsInteractive(true);
         addWidget(type, mPointer);
         return true;
     }
@@ -455,7 +507,7 @@ bool PatchCanvas::keyPressed(const juce::KeyPress& key) {
     if (code == juce::KeyPress::escapeKey) {
         mPlacement.clear();
         mPlacementPressed = false;
-        for (auto& [id, editor] : mEditors) editor->setInterceptsMouseClicks(true, true);
+        setControlsInteractive(true);
         mDraft.reset();
         if (mGesture.before) restore(std::move(*mGesture.before));
         mGesture = {};
@@ -468,7 +520,13 @@ bool PatchCanvas::keyPressed(const juce::KeyPress& key) {
     }
     const Point direction{(code == juce::KeyPress::rightKey) - (code == juce::KeyPress::leftKey),
                           (code == juce::KeyPress::downKey) - (code == juce::KeyPress::upKey)};
-    if (!direction.isOrigin() && mSelected.size() == 1) {
+    if (!direction.isOrigin() && hasKeyboardFocus(false) && !mods.isShiftDown()) {
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>()) {
+            viewport->setViewPosition(viewport->getViewPosition() + direction * 48);
+            return true;
+        }
+    }
+    if (!direction.isOrigin() && hasKeyboardFocus(false) && mods.isShiftDown() && mSelected.size() == 1) {
         auto* widget = mDocument.find(*mSelected.begin());
         if (widget && !widget->isEndpoint() && isTopLevel(widget->id)) {
             auto before = mDocument;

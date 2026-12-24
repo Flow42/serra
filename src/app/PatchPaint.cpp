@@ -196,8 +196,8 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
 
     const bool titleOnly = widget.isGroup() && widget.size == GroupSize::small;
     auto header = bounds.reduced(compact ? 9 : 15, 0).removeFromTop(compact || titleOnly ? bounds.getHeight() : 38);
-    if (widget.isGroup() && widget.size != GroupSize::small) header.removeFromRight(76);
-    else if (!compact) header.removeFromRight(74);
+    if (widget.isGroup()) header.removeFromRight(titleOnly ? 62 : 138);
+    else if (!compact) header.removeFromRight(132);
     g.setFont(juce::Font(juce::FontOptions(mSettings.fontSize + (widget.isGroup() ? 1.0f : 0.0f), juce::Font::bold)));
     g.setColour(juce::Colour(0xfff0f8fc).withAlpha(opacity * (widget.inactive ? 0.6f : 1.0f)));
     if (compact) {
@@ -222,7 +222,9 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
     }
     g.drawFittedText(widget.name(), header, juce::Justification::centredLeft, 1);
     if (widget.isGroup() && widget.size != GroupSize::small) {
-        auto meta = bounds.reduced(13, 0).removeFromTop(38).removeFromRight(78);
+        auto meta = bounds.reduced(13, 0).removeFromTop(38);
+        meta.removeFromRight(62);
+        meta = meta.removeFromRight(76);
         g.setFont(juce::Font(juce::FontOptions(std::max(11.0f, mSettings.fontSize - 2.0f))));
         g.setColour(accent.withAlpha(opacity * 0.8f));
         const auto count = static_cast<int>(widget.members.size());
@@ -239,6 +241,7 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
 
 void PatchCanvas::paint(juce::Graphics& g) {
     g.fillAll(juce::Colour(0xff101924));
+    g.addTransform(patchTransform());
     const auto clip = g.getClipBounds().toFloat();
     const FloatPoint focus{0, 20};
     g.setGradientFill({juce::Colour(0xff233a4a), focus, juce::Colour(0xff101924),
@@ -306,8 +309,7 @@ void PatchCanvas::paintEndpointPanel(juce::Graphics& g, bool input) {
     g.setColour(mSettings.highlight.withAlpha(0.23f));
     g.drawRoundedRectangle(card.reduced(0.5f), 13, 1);
     auto label = bounds.reduced(26, 11).removeFromTop(38);
-    if (mSettings.endpointPanels == EndpointPanels::sides) label.removeFromRight(76);
-    else label = label.removeFromLeft(100);
+    if (mSettings.endpointPanels == EndpointPanels::topBottom) label = label.removeFromLeft(140);
     g.setFont(juce::Font(juce::FontOptions(mSettings.fontSize, juce::Font::bold)));
     g.setColour(juce::Colour(0xffedf8fb));
     g.drawText(input ? "Input" : "Output", label, juce::Justification::centredLeft);
@@ -319,11 +321,16 @@ void PatchCanvas::paintEndpointPanel(juce::Graphics& g, bool input) {
 
 void PatchCanvas::paintEndpointConnections(juce::Graphics& g, juce::Component& overlay) {
     const auto offset = overlay.getLocalPoint(this, Point{});
-    g.addTransform(juce::AffineTransform::translation(offset.toFloat()));
+    g.addTransform(patchTransform().translated(offset.toFloat()));
     // The canvas draws the middle section under the cards. Only bridge the fixed panel margins here.
     g.saveState();
     if (const auto* viewport = findParentComponentOfClass<juce::Viewport>())
-        g.excludeClipRegion(getLocalArea(viewport, viewport->getLocalBounds()));
+        g.excludeClipRegion(getLocalArea(viewport, viewport->getLocalBounds()).toFloat()
+                                .transformedBy(patchTransform().inverted()).getSmallestIntegerContainer());
+    // A jack can scroll behind a dock. Keep the curve out of the fixed meter and control areas.
+    for (const bool input : {true, false})
+        if (const auto* node = endpoint(input))
+            if (const auto card = displayBounds(node->id)) g.excludeClipRegion(*card);
     for (const auto& saved : mDocument.cables) {
         if (!isDocked(saved.from) && !isDocked(saved.to)) continue;
         const auto cable = displayCable(saved);
@@ -346,7 +353,7 @@ void PatchCanvas::drawPorts(juce::Graphics& g, const Widget& widget) {
         const Endpoint endpoint{widget.id, port};
         const bool hover = mHover == endpoint || mDraft == endpoint;
         const bool candidate = isOutputPort(port) ? supplies : accepts;
-        const float size = hover ? 7.0f : candidate ? 5.3f : 3.2f;
+        const float size = (hover ? 7.0f : candidate ? 5.3f : 3.2f) / (widget.isEndpoint() ? mZoom : 1.0f);
         const auto point = portPosition(endpoint);
         if (hover || candidate) {
             g.setColour(mSettings.highlight.withAlpha(0.22f));
@@ -373,6 +380,7 @@ void PatchCanvas::drawConnectionPreview(juce::Graphics& g) {
 }
 
 void PatchCanvas::paintOverChildren(juce::Graphics& g) {
+    g.addTransform(patchTransform());
     for (const auto& widget : mDocument.widgets) {
         if (widget.isEndpoint() || !isTopLevel(widget.id)) continue;
         if (!g.clipRegionIntersects(widget.bounds.expanded(12))) continue;

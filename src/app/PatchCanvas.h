@@ -14,6 +14,9 @@ public:
     void startNAMScan() { setNAMModels(mNAMFiles, true); }
     void setSettings(patch::Settings settings);
     void setViewSize(patch::Point size);
+    float zoom() const { return mZoom; }
+    void setZoom(float factor);
+    patch::Point viewToPatch(patch::Point point) const;
     void setEndpointPanels(juce::Component& input, juce::Component& output, juce::Component& overlay);
     void layoutEndpointPanels();
     void paintEndpointPanel(juce::Graphics&, bool input);
@@ -39,6 +42,8 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
     void mouseMove(const juce::MouseEvent&) override;
     void mouseExit(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;
     bool keyPressed(const juce::KeyPress&) override;
 
 private:
@@ -64,6 +69,9 @@ private:
 
     void sync();
     void updateLayout();
+    void zoomAround(float factor, patch::Point anchor);
+    juce::AffineTransform patchTransform() const;
+    patch::Point eventPosition(const juce::MouseEvent&);
     void layoutGroup(const patch::Widget& group);
     void record(patch::Document before);
     void restore(patch::Document doc);
@@ -77,7 +85,9 @@ private:
     void connect(Endpoint start, Endpoint end);
     bool compatible(Endpoint start, Endpoint end) const;
     void showContext(int id, patch::Point position, bool atPointer = false);
+    void setControlsInteractive(bool enabled);
     void setParameter(int id, int index, float value);
+    void resetWidget(int id);
     void setBypass(int id, bool bypass);
     void setAsset(int id, const std::string& file);
     void resizeWidget(patch::Point position);
@@ -117,7 +127,9 @@ private:
     std::vector<patch::Document> mRedo;
     std::optional<patch::Document> mParameterBefore;
     std::map<int, std::shared_ptr<Processor>> mProcessors;
+    std::map<std::string, std::vector<float>> mDefaults;
     std::map<int, std::unique_ptr<ProcessorEditor>> mEditors;
+    std::map<int, std::unique_ptr<PatchControl<juce::TextButton>>> mGroupReset;
     std::map<int, patch::Rect> mBounds;
     juce::Component* mInputPanel = nullptr;
     juce::Component* mOutputPanel = nullptr;
@@ -126,6 +138,11 @@ private:
     bool mScanning = false;
     std::set<int> mSelected;
     patch::Point mViewSize;
+    float mZoom = 1.0f;
+    struct Pan {
+        patch::Point origin, pointer;
+    };
+    std::optional<Pan> mPan;
     patch::Point mPointer;
     Gesture mGesture;
     std::optional<Endpoint> mDraft;

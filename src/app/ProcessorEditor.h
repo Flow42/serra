@@ -5,7 +5,28 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
+
+// Middle-button gestures belong to the workspace even when they start over a control.
+template <typename Control>
+class PatchControl : public Control {
+public:
+    using Control::Control;
+    void mouseDown(const juce::MouseEvent& e) override {
+        mPanning = e.mods.isMiddleButtonDown();
+        if (!mPanning) Control::mouseDown(e);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (!mPanning) Control::mouseDrag(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override {
+        if (!std::exchange(mPanning, false)) Control::mouseUp(e);
+    }
+
+private:
+    bool mPanning = false;
+};
 
 class ProcessorEditor : public juce::Component {
 public:
@@ -16,6 +37,7 @@ public:
         std::function<void(bool)> bypass;
         std::function<void(const std::string&)> asset;
         std::function<void()> folders;
+        std::function<void()> reset;
     };
 
     ProcessorEditor(std::shared_ptr<Processor> processor, bool meter, Actions actions)
@@ -25,10 +47,16 @@ public:
         mBypass.setClickingTogglesState(true);
         mBypass.onClick = [this] { mActions.bypass(mBypass.getToggleState()); };
         addAndMakeVisible(mBypass);
+        mReset.setButtonText("Reset");
+        mReset.setName("Reset widget");
+        mReset.setTooltip("Restore default parameters, bypass and asset");
+        mReset.onClick = mActions.reset;
+        addAndMakeVisible(mReset);
         const auto type = mProcessor->getIdentifier();
 
         if (mNAM) {
             mModels.setName("NAM model");
+            mModels.setScrollWheelEnabled(false);
             mModels.onChange = [this] {
                 const int item = mModels.getSelectedItemIndex();
                 if (item >= 0 && static_cast<size_t>(item) < mFiles.size()) {
@@ -61,7 +89,7 @@ public:
         }
 
         for (int i = 0; i < mProcessor->getNumParameters(); ++i) {
-            auto slider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            auto slider = std::make_unique<PatchControl<juce::Slider>>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
             const auto name = mProcessor->getParameterName(i);
             slider->setName(name);
             slider->setScrollWheelEnabled(false);
@@ -181,11 +209,12 @@ public:
 
     void resized() override {
         auto body = getLocalBounds().reduced(12, 6);
-        auto header = mMeter && mHorizontal ? body.removeFromLeft(106) : body.removeFromTop(32);
-        if (mMeter && mHorizontal)
-            mBypass.setBounds(header.removeFromBottom(27).withTrimmedRight(23));
-        else
-            mBypass.setBounds(header.removeFromRight(76).reduced(0, 4));
+        auto header = mMeter && mHorizontal ? body.removeFromLeft(160) : body.removeFromTop(32);
+        if (mMeter) header = mHorizontal ? header.removeFromBottom(27).withTrimmedRight(16) : body.removeFromTop(28);
+        else header = header.reduced(0, 4);
+        mBypass.setBounds(header.removeFromRight(72));
+        header.removeFromRight(6);
+        mReset.setBounds(header.removeFromRight(54));
         body.removeFromTop(mMeter && mHorizontal ? 5 : 6);
         if (mHasAsset) {
             auto row = body.removeFromTop(29);
@@ -285,9 +314,9 @@ private:
     float mRight = -1.0f;
     juce::Colour mHighlight;
     juce::Rectangle<int> mMeterBounds;
-    juce::TextButton mBypass;
-    juce::ComboBox mModels;
-    juce::TextButton mAssetButton;
+    PatchControl<juce::TextButton> mBypass, mReset;
+    PatchControl<juce::ComboBox> mModels;
+    PatchControl<juce::TextButton> mAssetButton;
     juce::Label mAssetStatus;
     std::vector<juce::File> mFiles;
     std::vector<std::unique_ptr<juce::Slider>> mSliders;

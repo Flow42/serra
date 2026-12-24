@@ -57,7 +57,8 @@ std::optional<Rect> PatchCanvas::displayBounds(int id) const {
     if (const auto* widget = mDocument.find(id); widget && widget->isEndpoint()) {
         auto* panel = widget->type == "input" ? mInputPanel : mOutputPanel;
         if (!panel || panel->getLocalBounds().isEmpty()) return {};
-        return getLocalArea(panel, panel->getLocalBounds().reduced(11));
+        return getLocalArea(panel, panel->getLocalBounds().reduced(11)).toFloat()
+            .transformedBy(patchTransform().inverted()).toNearestInt();
     }
     const auto it = mBounds.find(id);
     if (it == mBounds.end()) return {};
@@ -129,9 +130,42 @@ void PatchCanvas::fitReadableWidgets() {
 }
 
 void PatchCanvas::setViewSize(Point size) {
-    if (mViewSize == size) return;
+    if (mViewSize == size || size.x <= 0 || size.y <= 0) return;
+    const bool first = mViewSize.isOrigin();
     mViewSize = size;
     updateLayout();
+    if (first) {
+        if (auto* view = findParentComponentOfClass<juce::Viewport>())
+            view->setViewPosition(Point{}.transformedBy(patchTransform()));
+    }
+}
+
+juce::AffineTransform PatchCanvas::patchTransform() const {
+    return juce::AffineTransform::translation(static_cast<float>(canvasPadding), static_cast<float>(canvasPadding)).scaled(mZoom);
+}
+
+Point PatchCanvas::viewToPatch(Point position) const {
+    if (const auto* view = findParentComponentOfClass<juce::Viewport>()) position += view->getViewPosition();
+    return position.toFloat().transformedBy(patchTransform().inverted()).roundToInt();
+}
+
+void PatchCanvas::setZoom(float factor) {
+    zoomAround(factor, mViewSize / 2);
+}
+
+void PatchCanvas::zoomAround(float factor, Point anchor) {
+    auto* viewport = findParentComponentOfClass<juce::Viewport>();
+    if (!viewport || mGesture.kind != Drag::none || mPan || !std::isfinite(factor)) return;
+    const float next = std::clamp(factor, 0.25f, 3.0f);
+    if (juce::approximatelyEqual(next, mZoom)) return;
+    const auto fixed = (viewport->getViewPosition() + anchor).toFloat().transformedBy(patchTransform().inverted());
+    mZoom = next;
+    updateLayout();
+    viewport->setViewPosition(fixed.transformedBy(patchTransform()).roundToInt() - anchor);
+    mPointer = viewToPatch(anchor);
+    mHover = portAt(mPointer);
+    repaintPatch();
+    if (mChanged) mChanged();
 }
 
 void PatchCanvas::updateMeters() {
@@ -151,13 +185,24 @@ void PatchCanvas::sync() {
         else ++it;
     }
     std::erase_if(mProcessors, [this](const auto& pair) { return !mDocument.find(pair.first); });
+    std::erase_if(mGroupReset, [this](const auto& pair) {
+        const auto* widget = mDocument.find(pair.first);
+        return !widget || !widget->isGroup();
+    });
 
     auto& engine = mAudio.getDSPEngine();
     std::vector<std::shared_ptr<Processor>> processors, route;
     for (const auto& widget : mDocument.widgets) {
         if (widget.isGroup()) continue;
         auto& proc = mProcessors[widget.id];
-        if (!proc) proc = engine.createProcessor(widget.type);
+        if (!proc) {
+            proc = engine.createProcessor(widget.type);
+            // Capture factory values before applying any saved patch, including the shared master output.
+            if (!mDefaults.contains(widget.type)) {
+                auto& defaults = mDefaults[widget.type];
+                for (int i = 0; i < proc->getNumParameters(); ++i) defaults.push_back(proc->getParameter(i));
+            }
+        }
         processors.push_back(proc);
     }
     const auto path = mDocument.route();
@@ -183,7 +228,18 @@ void PatchCanvas::sync() {
     }
 
     for (const auto& widget : mDocument.widgets) {
-        if (widget.isGroup()) continue;
+        if (widget.isGroup()) {
+            auto& reset = mGroupReset[widget.id];
+            if (!reset) {
+                reset = std::make_unique<PatchControl<juce::TextButton>>("Reset");
+                reset->setName("Reset group");
+                reset->setTooltip("Reset all effects in this group");
+                reset->onClick = [this, id = widget.id] { resetWidget(id); };
+                reset->addMouseListener(this, false);
+                addAndMakeVisible(*reset);
+            }
+            continue;
+        }
         auto& editor = mEditors[widget.id];
         if (!editor) {
             const int id = widget.id;
@@ -198,7 +254,8 @@ void PatchCanvas::sync() {
                 [this, id](int index, float value) { setParameter(id, index, value); },
                 [this, id](bool value) { setBypass(id, value); },
                 [this, id](const std::string& file) { setAsset(id, file); },
-                mShowNAMFolders
+                mShowNAMFolders,
+                [this, id] { resetWidget(id); }
             };
             editor = std::make_unique<ProcessorEditor>(mProcessors.at(id), !widget.hasInput() || !widget.hasOutput(),
                                                        std::move(actions));
@@ -263,11 +320,22 @@ void PatchCanvas::layoutGroup(const Widget& group) {
 
 void PatchCanvas::updateLayout() {
     mBounds.clear();
-    auto size = mViewSize;
+    auto size = Point{static_cast<int>(std::ceil(static_cast<float>(mViewSize.x) / mZoom)),
+                      static_cast<int>(std::ceil(static_cast<float>(mViewSize.y) / mZoom))};
+    const auto transform = patchTransform();
     for (const auto& widget : mDocument.widgets) {
         if (!isTopLevel(widget.id) || widget.isEndpoint()) continue;
         mBounds[widget.id] = widget.bounds;
-        if (widget.isGroup()) layoutGroup(widget);
+        if (widget.isGroup()) {
+            layoutGroup(widget);
+            if (mGroupReset.contains(widget.id)) {
+                auto& button = *mGroupReset.at(widget.id);
+                const int y = widget.size == GroupSize::small ? widget.bounds.getCentreY() - 12 : widget.bounds.getY() + 8;
+                button.setBounds(widget.bounds.getRight() - 69, y, 54, 24);
+                button.setTransform(transform);
+                button.setInterceptsMouseClicks(mPlacement.empty(), mPlacement.empty());
+            }
+        }
         size.x = std::max(size.x, widget.bounds.getRight() + 40);
         size.y = std::max(size.y, widget.bounds.getBottom() + 40);
     }
@@ -285,12 +353,14 @@ void PatchCanvas::updateLayout() {
             const auto horizontal = minimumWidgetSize(type, mSettings.fontSize, true);
             editor->setHorizontalLayout((!group || !group->isVertical()) && fits(horizontal, bounds));
             editor->setBounds(bounds);
+            editor->setTransform(transform);
             editor->setInterceptsMouseClicks(mPlacement.empty(), mPlacement.empty());
             const bool moving = mGesture.moved && (mGesture.kind == Drag::move || mGesture.kind == Drag::member);
             editor->setAlpha(moving && mGesture.id != id && (!group || group->id != mGesture.id) ? 0.63f : 1.0f);
             if (mGesture.id == id) editor->toFront(false);
         }
     }
+    size = (size + Point{2 * canvasPadding, 2 * canvasPadding}).transformedBy(juce::AffineTransform::scale(mZoom));
     if (getWidth() != size.x || getHeight() != size.y) setSize(size.x, size.y);
     repaintPatch();
 }
@@ -422,6 +492,12 @@ void PatchCanvas::addWidget(const std::string& type, Point position) {
     record(std::move(before));
 }
 
+void PatchCanvas::setControlsInteractive(bool enabled) {
+    for (auto& [id, editor] : mEditors)
+        if (!isDocked(id)) editor->setInterceptsMouseClicks(enabled, enabled);
+    for (auto& [id, reset] : mGroupReset) reset->setInterceptsMouseClicks(enabled, enabled);
+}
+
 void PatchCanvas::setParameter(int id, int index, float value) {
     std::optional<Document> before;
     if (!mParameterBefore) before = mDocument;
@@ -433,6 +509,25 @@ void PatchCanvas::setParameter(int id, int index, float value) {
         mDocument.find(id)->parameters[param] = processor.getParameter(index);
     }
     if (before) record(std::move(*before));
+}
+
+void PatchCanvas::resetWidget(int id) {
+    const auto* target = mDocument.find(id);
+    if (!target) return;
+    auto before = mDocument;
+    const auto reset = [this](Widget& widget) {
+        widget.parameters = mDefaults.at(widget.type);
+        widget.asset.clear();
+        widget.bypassed = false;
+    };
+    if (target->isGroup()) {
+        for (const int member : target->members) reset(*mDocument.find(member));
+    } else {
+        reset(*mDocument.find(id));
+    }
+    if (before == mDocument) return;
+    sync();
+    record(std::move(before));
 }
 
 void PatchCanvas::setAsset(int id, const std::string& file) {

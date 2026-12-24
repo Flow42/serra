@@ -290,16 +290,26 @@ MainComponent::MainComponent() : mSettings(settingsFile(), juce::PropertiesFile:
     juce::LookAndFeel::setDefaultLookAndFeel(mTheme.get());
     setLookAndFeel(mTheme.get());
     setWantsKeyboardFocus(true);
-    for (auto* button : {&mSettingsButton, &mAddButton, &mLoadButton, &mSaveButton, &mUndoButton, &mRedoButton, &mGroupButton})
+    for (auto* button : {&mSettingsButton, &mAddButton, &mLoadButton, &mSaveButton, &mUndoButton, &mRedoButton, &mGroupButton,
+                         &mZoomOut, &mZoomReset, &mZoomIn})
         addAndMakeVisible(*button);
     mGroupButton.setVisible(false);
     mSettingsButton.onClick = [this] { showSettings(); };
-    mAddButton.onClick = [this] { mCanvas->showAddMenu(&mAddButton, mViewport.getViewPosition() + patch::Point{48, 48}); };
+    mAddButton.onClick = [this] { mCanvas->showAddMenu(&mAddButton, mCanvas->viewToPatch({48, 48})); };
     mLoadButton.onClick = [this] { loadPreset(); };
     mSaveButton.onClick = [this] { savePreset(); };
     mUndoButton.onClick = [this] { mCanvas->undo(); };
     mRedoButton.onClick = [this] { mCanvas->redo(); };
     mGroupButton.onClick = [this] { mCanvas->groupSelection(); };
+    mZoomOut.setName("Zoom out");
+    mZoomIn.setName("Zoom in");
+    mZoomReset.setName("Reset zoom");
+    mZoomReset.setTooltip("Return to 100% (Ctrl+0)");
+    mZoomIn.setTooltip("Zoom in (Ctrl++)");
+    mZoomOut.setTooltip("Zoom out (Ctrl+-)");
+    mZoomIn.onClick = [this] { mCanvas->setZoom(mCanvas->zoom() * 1.2f); mCanvas->grabKeyboardFocus(); };
+    mZoomOut.onClick = [this] { mCanvas->setZoom(mCanvas->zoom() / 1.2f); mCanvas->grabKeyboardFocus(); };
+    mZoomReset.onClick = [this] { mCanvas->setZoom(1.0f); mCanvas->grabKeyboardFocus(); };
     mUndoButton.setTooltip("Undo (Ctrl+Z)");
     mRedoButton.setTooltip("Redo (Ctrl+Y)");
 #ifndef NDEBUG
@@ -366,19 +376,24 @@ void MainComponent::resized() {
     auto bounds = getLocalBounds();
     auto bar = bounds.removeFromTop(60).reduced(12, 13);
     bar.removeFromLeft(112);
-    const auto place = [&bar](juce::Component& component, int width) {
+    const bool narrow = getWidth() < 935;
+    const auto place = [&bar, narrow](juce::Component& component, int width) {
         component.setBounds(bar.removeFromLeft(width));
-        bar.removeFromLeft(7);
+        bar.removeFromLeft(narrow ? 4 : 7);
     };
-    place(mAddButton, 100);
-    place(mSettingsButton, 84);
-    bar.removeFromLeft(9);
-    place(mLoadButton, 64);
-    place(mSaveButton, 64);
-    bar.removeFromLeft(9);
-    place(mUndoButton, 62);
-    place(mRedoButton, 62);
-    if (mGroupButton.isVisible()) place(mGroupButton, 69);
+    place(mAddButton, narrow ? 84 : 100);
+    place(mSettingsButton, narrow ? 70 : 84);
+    bar.removeFromLeft(narrow ? 5 : 9);
+    place(mLoadButton, narrow ? 54 : 64);
+    place(mSaveButton, narrow ? 54 : 64);
+    bar.removeFromLeft(narrow ? 5 : 9);
+    place(mUndoButton, narrow ? 53 : 62);
+    place(mRedoButton, narrow ? 53 : 62);
+    if (mGroupButton.isVisible()) place(mGroupButton, narrow ? 58 : 69);
+    bar.removeFromLeft(narrow ? 5 : 10);
+    place(mZoomOut, 31);
+    place(mZoomReset, 57);
+    place(mZoomIn, 31);
 #ifndef NDEBUG
     mDiagnostics.setBounds(bar);
 #endif
@@ -399,6 +414,9 @@ void MainComponent::resized() {
 
 void MainComponent::updateToolbar() {
     if (!mCanvas) return;
+    mZoomReset.setButtonText(juce::String(juce::roundToInt(mCanvas->zoom() * 100.0f)) + "%");
+    mZoomIn.setEnabled(mCanvas->zoom() < 3.0f);
+    mZoomOut.setEnabled(mCanvas->zoom() > 0.25f);
     mUndoButton.setEnabled(mCanvas->canUndo());
     mRedoButton.setEnabled(mCanvas->canRedo());
     const bool group = mCanvas->canGroup();
@@ -428,7 +446,7 @@ void MainComponent::showSettings() {
     menu.addItem("Workspace appearance...", [owner] { if (auto* c = owner.getComponent()) c->showInterfaceSettings(); });
     menu.addItem("NAM search folders...", [owner] { if (auto* c = owner.getComponent()) c->showNAMFolders(); });
     menu.addSeparator();
-    menu.addSubMenu("Add widget", mCanvas->addMenu(mViewport.getViewPosition() + patch::Point{48, 48}));
+    menu.addSubMenu("Add widget", mCanvas->addMenu(mCanvas->viewToPatch({48, 48})));
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&mSettingsButton));
 }
 

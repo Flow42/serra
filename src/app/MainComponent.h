@@ -31,6 +31,11 @@ private:
     struct PatchViewport : juce::Viewport {
         std::function<void()> onScroll;
         void visibleAreaChanged(const juce::Rectangle<int>&) override { if (onScroll) onScroll(); }
+        bool keyPressed(const juce::KeyPress& key) override {
+            // Navigation keys belong to the focused patch or its focused control.
+            if (getViewedComponent() && !getViewedComponent()->hasKeyboardFocus(false)) return false;
+            return juce::Viewport::keyPressed(key);
+        }
     };
     PatchViewport mViewport;
     std::unique_ptr<juce::Component> mInputPanel, mOutputPanel, mCableLayer;
@@ -42,6 +47,7 @@ private:
     juce::TextButton mUndoButton{"Undo"};
     juce::TextButton mRedoButton{"Redo"};
     juce::TextButton mGroupButton{"Group"};
+    juce::TextButton mZoomOut{"-"}, mZoomReset{"100%"}, mZoomIn{"+"};
 #ifndef NDEBUG
     juce::Label mDiagnostics;
 #endif

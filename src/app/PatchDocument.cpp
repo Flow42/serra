@@ -8,7 +8,7 @@
 namespace patch {
 namespace {
 constexpr int gap = 16;
-constexpr int margin = 16;
+constexpr int margin = 16 - canvasPadding;
 
 int snap(int value, int grid) {
     return static_cast<int>(std::lround(static_cast<double>(value) / grid)) * grid;
@@ -160,13 +160,13 @@ std::vector<int> Document::ordered(const std::set<int>& selected) const {
 Point minimumWidgetSize(const WidgetType& type, float fontSize, bool horizontal) {
     const std::string_view id{type.id};
     const int extra = juce::roundToInt(std::max(0.0f, fontSize - 14.0f));
-    if (id == "nam") return horizontal ? Point{344 + extra * 8, 118} : Point{296 + extra * 8, 132};
-    if (id == "cabinet") return horizontal ? Point{264 + extra * 5, 96} : Point{226 + extra * 5, 124};
+    if (id == "nam") return horizontal ? Point{344 + extra * 8, 118} : Point{312 + extra * 8, 132};
+    if (id == "cabinet") return horizontal ? Point{264 + extra * 5, 96} : Point{244 + extra * 5, 124};
     const int count = id == "eq" ? 6 : id == "noise_gate" ? 4 : 1;
     const bool meter = id == "input" || id == "output";
     if (horizontal && meter) return {402 + extra * 8, 76};
-    if (horizontal && count > 1) return {std::max(214, count * (120 + extra * 3) + 24), 104};
-    return {212 + extra * 4, std::max(100, 54 + count * (25 + extra / 2) + (meter ? 40 : 0))};
+    if (horizontal && count > 1) return {std::max(234, count * (120 + extra * 3) + 24), 104};
+    return {232 + extra * 6, std::max(100, 54 + count * (25 + extra / 2) + (meter ? 40 : 0))};
 }
 
 Point groupSize(const Document& document, const Widget& group, GroupSize mode, bool vertical, float fontSize) {
@@ -309,7 +309,7 @@ std::optional<Document> Document::parse(const std::string& text) {
             if (w.id < 1 || w.id > 1000000000 || !ids.insert(w.id).second
                 || (!w.isGroup() && !widgetType(w.type))
                 || ((w.type == "input" || w.type == "output") && !endpoints.insert(w.type).second)
-                || b[0] < 0 || b[1] < 0 || b[0] > 65536 || b[1] > 65536
+                || b[0] < -canvasPadding || b[1] < -canvasPadding || b[0] > 65536 || b[1] > 65536
                 || b[2] < 1 || b[3] < 1 || b[2] > 65536 || b[3] > 65536) return std::nullopt;
             w.bounds = {b[0], b[1], b[2], b[3]};
             w.title = item.at("title").get<std::string>();
