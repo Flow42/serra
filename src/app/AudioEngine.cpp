@@ -50,19 +50,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
         in = inputChannelData[0];
     }
 
-    // Prepare inputs
-    static thread_local std::vector<float> threadLocalSilence;
-    if (threadLocalSilence.size() < static_cast<size_t>(numSamples)) {
-        threadLocalSilence.assign(static_cast<size_t>(numSamples), 0.0f);
-    }
-
-    const float* finalInput = in ? in : threadLocalSilence.data();
-    
     // Track input levels for the UI
     float peak = 0.0f;
     float sumSq = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
-        float x = finalInput[i];
+        float x = in ? in[i] : 0.0f;
         float absX = std::abs(x);
         if (absX > peak) peak = absX;
         sumSq += x * x;
@@ -74,7 +66,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     float* outL = outputChannelData[0];
     float* outR = (numOutputChannels >= 2 && outputChannelData[1] != nullptr) ? outputChannelData[1] : outputChannelData[0];
 
-    const float* inputPtrs[1] = { finalInput };
+    const float* inputPtrs[1] = { in };
     float* outputPtrs[2] = { outL, outR };
 
     // Process DSP chain

@@ -1,9 +1,6 @@
 #include "MainComponent.h"
-#include "guitarfx/PresetManager.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <algorithm>
-#include <fstream>
-#include <sstream>
 
 namespace {
 constexpr auto namFoldersSetting = "namSearchFolders";
@@ -93,188 +90,378 @@ private:
 };
 }
 
-MainComponent::MainComponent()
-    : mInputMeter(false), mOutputMeter(true), mSettings(settingsFile(), juce::PropertiesFile::Options{}) {
-    
-    // Header Buttons
-    mAudioSettingsButton.setButtonText("Audio Settings");
-    mAudioSettingsButton.addListener(this);
-    addAndMakeVisible(mAudioSettingsButton);
+namespace {
+class GlassTheme : public juce::LookAndFeel_V4 {
+public:
+    GlassTheme() {
+        setColour(juce::TextButton::buttonColourId, juce::Colour(0xff273b4a));
+        setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff365565));
+        setColour(juce::TextButton::textColourOffId, juce::Colour(0xffeef6f8));
+        setColour(juce::Label::textColourId, juce::Colour(0xffe6f0f3));
+        setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff182a39));
+        setColour(juce::ComboBox::outlineColourId, juce::Colour(0xff52717e));
+        setColour(juce::ComboBox::textColourId, juce::Colour(0xffeef6f8));
+        setColour(juce::ComboBox::arrowColourId, juce::Colour(0xffa8ced2));
+        setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff152534));
+        setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff466473));
+        setColour(juce::TextEditor::textColourId, juce::Colour(0xffedf5f8));
+        setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xff182939));
+        setColour(juce::PopupMenu::textColourId, juce::Colour(0xffedf5f8));
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xff375566));
+        setColour(juce::PopupMenu::headerTextColourId, juce::Colour(0xff90bfc9));
+        setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0x50101c29));
+        setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xffe6f0f3));
+        setColour(juce::ScrollBar::thumbColourId, juce::Colour(0xff405d6b));
+        setColour(juce::ToggleButton::textColourId, juce::Colour(0xffd5e4e9));
+        setColour(juce::ToggleButton::tickColourId, juce::Colour(0xff88dfda));
+        setColour(juce::AlertWindow::backgroundColourId, juce::Colour(0xff1a2a3a));
+        setColour(juce::AlertWindow::textColourId, juce::Colour(0xffedf5f8));
+    }
 
-    mLoadPresetButton.setButtonText("Load Preset");
-    mLoadPresetButton.addListener(this);
-    addAndMakeVisible(mLoadPresetButton);
+    void setFontSize(float size) { mFontSize = size; }
 
-    mSavePresetButton.setButtonText("Save Preset");
-    mSavePresetButton.addListener(this);
-    addAndMakeVisible(mSavePresetButton);
+    juce::Font getTextButtonFont(juce::TextButton&, int height) override {
+        return juce::Font(juce::FontOptions(juce::jlimit(1.0f, mFontSize, static_cast<float>(height) * 0.6f)));
+    }
 
-    // Diagnostics Labels
-    mCPULabel.setText("CPU: 0.0%", juce::dontSendNotification);
-    mCPULabel.setFont(juce::Font(12.0f));
-    mCPULabel.setColour(juce::Label::textColourId, juce::Colour(0xff9f9faf));
-    addAndMakeVisible(mCPULabel);
+    juce::Font getPopupMenuFont() override { return juce::Font(juce::FontOptions(mFontSize)); }
 
-    mXRunLabel.setText("XRuns: 0", juce::dontSendNotification);
-    mXRunLabel.setFont(juce::Font(12.0f));
-    mXRunLabel.setColour(juce::Label::textColourId, juce::Colour(0xff9f9faf));
-    addAndMakeVisible(mXRunLabel);
+    juce::Font getComboBoxFont(juce::ComboBox& box) override {
+        return juce::Font(juce::FontOptions(juce::jlimit(1.0f, mFontSize, static_cast<float>(box.getHeight()) * 0.6f)));
+    }
 
-    // VU Meters
-    mInputMeterLabel.setText("INPUT", juce::dontSendNotification);
-    mInputMeterLabel.setFont(juce::Font(10.0f));
-    mInputMeterLabel.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(mInputMeterLabel);
+    void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& colour,
+                              bool hover, bool down) override {
+        const auto bounds = button.getLocalBounds().toFloat().reduced(0.6f);
+        const bool on = button.getToggleState();
+        const float strength = button.isEnabled() ? 1.0f : 0.4f;
+        const auto top = colour.brighter(down ? 0.04f : hover ? 0.35f : 0.16f);
+        const auto bottom = colour.darker(0.25f);
+        g.setGradientFill({top.withAlpha(strength * 0.76f), bounds.getTopLeft(),
+                           bottom.withAlpha(strength * 0.60f), bounds.getBottomRight(), false});
+        g.fillRoundedRectangle(bounds, 7.0f);
+        const auto line = button.hasKeyboardFocus(true) ? juce::Colour(0xffa2ede7) :
+            on ? juce::Colour(0xff7da7a9) : juce::Colour(0xff57717e);
+        g.setColour(line.withAlpha(strength * (hover ? 0.95f : 0.65f)));
+        g.drawRoundedRectangle(bounds, 7.0f, 1.0f);
+    }
 
-    mOutputMeterLabel.setText("OUTPUT", juce::dontSendNotification);
-    mOutputMeterLabel.setFont(juce::Font(10.0f));
-    mOutputMeterLabel.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(mOutputMeterLabel);
+    void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height, float position,
+                          float minimum, float maximum, juce::Slider::SliderStyle style, juce::Slider& slider) override {
+        if (style != juce::Slider::LinearHorizontal) {
+            LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, position, minimum, maximum, style, slider);
+            return;
+        }
+        const float left = static_cast<float>(x);
+        const float centre = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
+        const float right = left + static_cast<float>(width);
+        const float value = juce::jlimit(left, right, position);
+        const auto accent = slider.findColour(juce::Slider::trackColourId);
+        g.setColour(juce::Colour(0xff142632));
+        g.fillRoundedRectangle(left, centre - 3.0f, right - left, 6.0f, 3.0f);
+        g.setGradientFill({accent.withAlpha(0.42f), left, centre, accent, right, centre, false});
+        g.fillRoundedRectangle(left, centre - 2.5f, value - left, 5.0f, 2.5f);
+        if (slider.isMouseOverOrDragging() || slider.hasKeyboardFocus(true)) {
+            g.setColour(accent.withAlpha(0.23f));
+            g.fillEllipse(value - 9.0f, centre - 9.0f, 18.0f, 18.0f);
+        }
+        g.setColour(juce::Colour(0xffeaf8fa));
+        g.fillRoundedRectangle(value - 3.0f, centre - 6.0f, 6.0f, 12.0f, 3.0f);
+    }
 
-    addAndMakeVisible(mInputMeter);
-    addAndMakeVisible(mOutputMeter);
+private:
+    float mFontSize = 14.0f;
+};
 
-    // Viewport for Scrollable chain list
-    mViewport.setViewedComponent(&mViewportContent);
-    mViewport.setScrollBarsShown(true, false);
+class EndpointPanel : public juce::Component {
+public:
+    EndpointPanel(PatchCanvas& canvas, bool input) : mCanvas(canvas), mInput(input) {
+        setName(input ? "Input panel" : "Output panel");
+    }
+    void paint(juce::Graphics& g) override { mCanvas.paintEndpointPanel(g, mInput); }
+
+private:
+    PatchCanvas& mCanvas;
+    bool mInput;
+};
+
+class EndpointConnections : public juce::Component {
+public:
+    explicit EndpointConnections(PatchCanvas& canvas) : mCanvas(canvas) {
+        setInterceptsMouseClicks(false, false);
+        setAccessible(false);
+    }
+    void paint(juce::Graphics& g) override { mCanvas.paintEndpointConnections(g, *this); }
+
+private:
+    PatchCanvas& mCanvas;
+};
+
+class InterfaceEditor : public juce::Component {
+public:
+    InterfaceEditor(patch::Settings settings, std::function<void(patch::Settings)> apply) {
+        mGrid.setButtonText("Snap to grid");
+        mWidget.setButtonText("Align to nearby widgets");
+        mGrid.setToggleState(settings.gridSnap, juce::dontSendNotification);
+        mWidget.setToggleState(settings.widgetSnap, juce::dontSendNotification);
+        addAndMakeVisible(mGrid);
+        addAndMakeVisible(mWidget);
+        mPanelLabel.setText("Input / output panels", juce::dontSendNotification);
+        mPanels.setName("Input and output panel placement");
+        mPanels.addItem("Left and right", 1);
+        mPanels.addItem("Top and bottom", 2);
+        mPanels.setSelectedId(settings.endpointPanels == patch::EndpointPanels::sides ? 1 : 2, juce::dontSendNotification);
+        addAndMakeVisible(mPanelLabel);
+        addAndMakeVisible(mPanels);
+        const std::array labels{"Grid spacing", "Alignment distance", "Font size", "Animation speed"};
+        const std::array values{static_cast<double>(settings.grid), static_cast<double>(settings.magnet),
+            static_cast<double>(settings.fontSize), static_cast<double>(settings.animationSpeed)};
+        const std::array lower{8.0, 4.0, 11.0, 0.0};
+        const std::array upper{64.0, 32.0, 21.0, 3.0};
+        for (size_t i = 0; i < mSliders.size(); ++i) {
+            mLabels[i].setText(labels[i], juce::dontSendNotification);
+            mSliders[i].setName(labels[i]);
+            mSliders[i].setRange(lower[i], upper[i], i == 3 ? 0.1 : 1.0);
+            mSliders[i].setValue(values[i], juce::dontSendNotification);
+            mSliders[i].setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 24);
+            mSliders[i].setTextValueSuffix(i == 3 ? "x" : " px");
+            mSliders[i].setColour(juce::Slider::trackColourId, settings.highlight);
+            addAndMakeVisible(mLabels[i]);
+            addAndMakeVisible(mSliders[i]);
+        }
+        mColourLabel.setText("Highlight colour", juce::dontSendNotification);
+        mColour.setName("Highlight colour");
+        mColour.setCurrentColour(settings.highlight);
+        mSave.setButtonText("Apply");
+        mSave.onClick = [this, apply = std::move(apply)] {
+            apply({mGrid.getToggleState(), mWidget.getToggleState(), static_cast<int>(mSliders[0].getValue()),
+                   static_cast<int>(mSliders[1].getValue()), static_cast<float>(mSliders[2].getValue()),
+                   static_cast<float>(mSliders[3].getValue()), mColour.getCurrentColour().withAlpha(1.0f),
+                   mPanels.getSelectedId() == 1 ? patch::EndpointPanels::sides : patch::EndpointPanels::topBottom});
+            if (auto* dialog = findParentComponentOfClass<juce::DialogWindow>()) dialog->exitModalState(1);
+        };
+        mCancel.setButtonText("Cancel");
+        mCancel.onClick = [this] {
+            if (auto* dialog = findParentComponentOfClass<juce::DialogWindow>()) dialog->exitModalState(0);
+        };
+        addAndMakeVisible(mColourLabel);
+        addAndMakeVisible(mColour);
+        addAndMakeVisible(mSave);
+        addAndMakeVisible(mCancel);
+        setSize(440, 518);
+    }
+
+    void resized() override {
+        auto body = getLocalBounds().reduced(16);
+        auto placement = body.removeFromTop(34);
+        mPanelLabel.setBounds(placement.removeFromLeft(155));
+        mPanels.setBounds(placement.reduced(0, 3));
+        mGrid.setBounds(body.removeFromTop(30));
+        mWidget.setBounds(body.removeFromTop(30));
+        body.removeFromTop(6);
+        for (size_t i = 0; i < mSliders.size(); ++i) {
+            auto row = body.removeFromTop(34);
+            mLabels[i].setBounds(row.removeFromLeft(150));
+            mSliders[i].setBounds(row);
+        }
+        mColourLabel.setBounds(body.removeFromTop(28));
+        auto footer = body.removeFromBottom(30);
+        mSave.setBounds(footer.removeFromRight(76));
+        footer.removeFromRight(8);
+        mCancel.setBounds(footer.removeFromRight(76));
+        mColour.setBounds(body.reduced(0, 5));
+    }
+
+private:
+    juce::ToggleButton mGrid, mWidget;
+    juce::Label mPanelLabel;
+    juce::ComboBox mPanels;
+    std::array<juce::Label, 4> mLabels;
+    std::array<juce::Slider, 4> mSliders;
+    juce::Label mColourLabel;
+    juce::ColourSelector mColour{juce::ColourSelector::showColourAtTop | juce::ColourSelector::showColourspace};
+    juce::TextButton mSave, mCancel;
+};
+}
+
+MainComponent::MainComponent() : mSettings(settingsFile(), juce::PropertiesFile::Options{}),
+                                 mTheme(std::make_unique<GlassTheme>()) {
+    juce::LookAndFeel::setDefaultLookAndFeel(mTheme.get());
+    setLookAndFeel(mTheme.get());
+    setWantsKeyboardFocus(true);
+    for (auto* button : {&mSettingsButton, &mAddButton, &mLoadButton, &mSaveButton, &mUndoButton, &mRedoButton, &mGroupButton})
+        addAndMakeVisible(*button);
+    mGroupButton.setVisible(false);
+    mSettingsButton.onClick = [this] { showSettings(); };
+    mAddButton.onClick = [this] { mCanvas->showAddMenu(&mAddButton, mViewport.getViewPosition() + patch::Point{48, 48}); };
+    mLoadButton.onClick = [this] { loadPreset(); };
+    mSaveButton.onClick = [this] { savePreset(); };
+    mUndoButton.onClick = [this] { mCanvas->undo(); };
+    mRedoButton.onClick = [this] { mCanvas->redo(); };
+    mGroupButton.onClick = [this] { mCanvas->groupSelection(); };
+    mUndoButton.setTooltip("Undo (Ctrl+Z)");
+    mRedoButton.setTooltip("Redo (Ctrl+Y)");
+#ifndef NDEBUG
+    addAndMakeVisible(mDiagnostics);
+    mDiagnostics.setJustificationType(juce::Justification::centredRight);
+#endif
+    mCanvas = std::make_unique<PatchCanvas>(mAudioEngine, [this] { showNAMFolders(); }, [this] { updateToolbar(); });
+    mViewport.setViewedComponent(mCanvas.get(), false);
+    mViewport.setScrollBarsShown(true, true);
+    mViewport.setScrollBarThickness(9);
     addAndMakeVisible(mViewport);
+    mInputPanel = std::make_unique<EndpointPanel>(*mCanvas, true);
+    mOutputPanel = std::make_unique<EndpointPanel>(*mCanvas, false);
+    mCableLayer = std::make_unique<EndpointConnections>(*mCanvas);
+    addAndMakeVisible(*mInputPanel);
+    addAndMakeVisible(*mOutputPanel);
+    addAndMakeVisible(*mCableLayer);
+    mCanvas->setEndpointPanels(*mInputPanel, *mOutputPanel, *mCableLayer);
+    mViewport.onScroll = [this] { mCanvas->viewportMoved(); };
 
-    // Initialise audio engine and build default chain UI
+    mInterface.gridSnap = mSettings.getBoolValue("gridSnap", true);
+    mInterface.widgetSnap = mSettings.getBoolValue("widgetSnap", true);
+    mInterface.endpointPanels = mSettings.getBoolValue("topBottomPanels", false)
+        ? patch::EndpointPanels::topBottom : patch::EndpointPanels::sides;
+    mInterface.grid = std::clamp(mSettings.getIntValue("gridSpacing", 16), 8, 64);
+    mInterface.magnet = std::clamp(mSettings.getIntValue("widgetSnapDistance", 12), 4, 32);
+    mInterface.fontSize = static_cast<float>(std::clamp(mSettings.getDoubleValue("fontSize", 14.0), 11.0, 21.0));
+    mInterface.animationSpeed = static_cast<float>(std::clamp(mSettings.getDoubleValue("animationSpeed", 1.0), 0.0, 3.0));
+    mInterface.highlight = juce::Colour::fromString(mSettings.getValue("highlightColour", "ff88dfda")).withAlpha(1.0f);
+    static_cast<GlassTheme&>(*mTheme).setFontSize(mInterface.fontSize);
+    mCanvas->setSettings(mInterface);
+    updateToolbar();
     mAudioEngine.initialise();
-    rebuildChainUI();
     scanNAMModels();
-
-    setSize(720, 680);
-    startTimerHz(30); // Meter and diagnostics tick
+    setSize(1220, mInterface.endpointPanels == patch::EndpointPanels::topBottom ? 900 : 760);
+    startTimerHz(30);
 }
 
 MainComponent::~MainComponent() {
     stopTimer();
     mAudioEngine.shutdown();
+    mViewport.onScroll = {};
+    mViewport.setViewedComponent(nullptr, false);
+    mCanvas.reset();
+    setLookAndFeel(nullptr);
+    juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
 }
 
 void MainComponent::paint(juce::Graphics& g) {
-    // Elegant dark layout background
-    g.fillAll(juce::Colour(0xff0e0e12));
-    
-    // Draw a subtle divider below the header
-    g.setColour(juce::Colour(0xff202028));
-    g.drawHorizontalLine(55, 0.0f, static_cast<float>(getWidth()));
+    g.fillAll(juce::Colour(0xff121d2a));
+    const auto bar = getLocalBounds().removeFromTop(60).toFloat();
+    g.setGradientFill({juce::Colour(0xff263848), bar.getTopLeft(), juce::Colour(0xff162432), bar.getBottomRight(), false});
+    g.fillRect(bar);
+    g.setColour(juce::Colour(0xff45616c));
+    g.drawHorizontalLine(59, 0, static_cast<float>(getWidth()));
+    g.setColour(mInterface.highlight);
+    g.fillRoundedRectangle(16, 20, 4, 20, 2);
+    g.setColour(juce::Colour(0xffedf6f7));
+    g.setFont(juce::Font(juce::FontOptions(mInterface.fontSize + 4.0f, juce::Font::bold)));
+    g.drawText("GuitarFX", 28, 12, 104, 35, juce::Justification::centredLeft);
 }
 
 void MainComponent::resized() {
     auto bounds = getLocalBounds();
-    
-    // Layout top bar header
-    auto header = bounds.removeFromTop(55).reduced(12, 10);
-    mAudioSettingsButton.setBounds(header.removeFromLeft(120));
-    header.removeFromLeft(12);
-    mLoadPresetButton.setBounds(header.removeFromLeft(100));
-    header.removeFromLeft(8);
-    mSavePresetButton.setBounds(header.removeFromLeft(100));
+    auto bar = bounds.removeFromTop(60).reduced(12, 13);
+    bar.removeFromLeft(112);
+    const auto place = [&bar](juce::Component& component, int width) {
+        component.setBounds(bar.removeFromLeft(width));
+        bar.removeFromLeft(7);
+    };
+    place(mAddButton, 100);
+    place(mSettingsButton, 84);
+    bar.removeFromLeft(9);
+    place(mLoadButton, 64);
+    place(mSaveButton, 64);
+    bar.removeFromLeft(9);
+    place(mUndoButton, 62);
+    place(mRedoButton, 62);
+    if (mGroupButton.isVisible()) place(mGroupButton, 69);
+#ifndef NDEBUG
+    mDiagnostics.setBounds(bar);
+#endif
+    if (!mCanvas || !mInputPanel) return;
+    mCableLayer->setBounds(bounds);
+    if (mInterface.endpointPanels == patch::EndpointPanels::sides) {
+        const int width = 224 + std::max(0, juce::roundToInt(mInterface.fontSize) - 14) * 4;
+        mInputPanel->setBounds(bounds.removeFromLeft(width));
+        mOutputPanel->setBounds(bounds.removeFromRight(width));
+    } else {
+        mInputPanel->setBounds(bounds.removeFromTop(104));
+        mOutputPanel->setBounds(bounds.removeFromBottom(104));
+    }
+    mViewport.setBounds(bounds);
+    mCanvas->setViewSize({bounds.getWidth() - 9, bounds.getHeight() - 9});
+    mCanvas->layoutEndpointPanels();
+}
 
-    mXRunLabel.setBounds(header.removeFromRight(80));
-    header.removeFromRight(8);
-    mCPULabel.setBounds(header.removeFromRight(80));
-
-    // Layout right panel: VU Meters
-    auto rightPanel = bounds.removeFromRight(120).reduced(8, 12);
-    
-    mInputMeterLabel.setBounds(rightPanel.removeFromTop(15));
-    mInputMeter.setBounds(rightPanel.removeFromTop(120));
-    
-    rightPanel.removeFromTop(15);
-    mOutputMeterLabel.setBounds(rightPanel.removeFromTop(15));
-    mOutputMeter.setBounds(rightPanel.removeFromTop(rightPanel.getHeight() - 10));
-
-    // Layout main center panel: scrollable viewport
-    mViewport.setBounds(bounds.reduced(12, 12));
-    
-    // Layout content width inside viewport
-    mViewportContent.setBounds(0, 0, mViewport.getMaximumVisibleWidth(), mViewportContent.getHeight());
-    for (size_t i = 0; i < mProcessorEditors.size(); ++i) {
-        mProcessorEditors[i]->setBounds(8, static_cast<int>(i * 140) + 8, mViewportContent.getWidth() - 16, 130);
+void MainComponent::updateToolbar() {
+    if (!mCanvas) return;
+    mUndoButton.setEnabled(mCanvas->canUndo());
+    mRedoButton.setEnabled(mCanvas->canRedo());
+    const bool group = mCanvas->canGroup();
+    if (mGroupButton.isVisible() != group) {
+        mGroupButton.setVisible(group);
+        resized();
     }
 }
 
 void MainComponent::timerCallback() {
-    // 1. Poll VU levels from AudioEngine
-    mInputMeter.setLevels(mAudioEngine.getLeftInputPeak(), mAudioEngine.getLeftInputRMS());
-    mOutputMeter.setLevels(mAudioEngine.getLeftOutputPeak(), mAudioEngine.getLeftOutputRMS(),
-                            mAudioEngine.getRightOutputPeak(), mAudioEngine.getRightOutputRMS());
-
-    // 2. Poll diagnostics
-    float cpu = mAudioEngine.getDSPEngine().getCPULoad() * 100.0f;
-    mCPULabel.setText("CPU: " + juce::String(cpu, 1) + "%", juce::dontSendNotification);
-
-    int xruns = mAudioEngine.getDSPEngine().getXRuns();
-    mXRunLabel.setText("XRuns: " + juce::String(xruns), juce::dontSendNotification);
-
-    for (const auto& editor : mProcessorEditors) {
-        editor->refreshNAMLoadStatus();
-    }
+    mCanvas->updateMeters();
+#ifndef NDEBUG
+    const auto& engine = mAudioEngine.getDSPEngine();
+    mDiagnostics.setText("CPU " + juce::String(engine.getCPULoad() * 100.0f, 1)
+        + "%   XRuns " + juce::String(mAudioEngine.getDeviceManager().getXRunCount()), juce::dontSendNotification);
+#endif
 }
 
-void MainComponent::buttonClicked(juce::Button* button) {
-    if (button == &mAudioSettingsButton) {
-        showAudioSettings();
-    } else if (button == &mLoadPresetButton) {
-        loadPreset();
-    } else if (button == &mSavePresetButton) {
-        savePreset();
-    }
+bool MainComponent::keyPressed(const juce::KeyPress& key) {
+    return mCanvas && mCanvas->keyPressed(key);
 }
 
-void MainComponent::rebuildChainUI() {
-    mProcessorEditors.clear();
+void MainComponent::showSettings() {
+    juce::PopupMenu menu;
+    const auto owner = SafePointer<MainComponent>(this);
+    menu.addItem("Audio interface...", [owner] { if (auto* c = owner.getComponent()) c->showAudioSettings(); });
+    menu.addItem("Workspace appearance...", [owner] { if (auto* c = owner.getComponent()) c->showInterfaceSettings(); });
+    menu.addItem("NAM search folders...", [owner] { if (auto* c = owner.getComponent()) c->showNAMFolders(); });
+    menu.addSeparator();
+    menu.addSubMenu("Add widget", mCanvas->addMenu(mViewport.getViewPosition() + patch::Point{48, 48}));
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&mSettingsButton));
+}
 
-    auto& engine = mAudioEngine.getDSPEngine();
-    auto chain = engine.getChain();
+void MainComponent::showInterfaceSettings() {
+    auto content = std::make_unique<InterfaceEditor>(mInterface, [owner = SafePointer<MainComponent>(this)](patch::Settings settings) {
+        if (auto* c = owner.getComponent()) c->applySettings(settings);
+    });
+    juce::DialogWindow::LaunchOptions dialog;
+    dialog.content.setOwned(content.release());
+    dialog.componentToCentreAround = this;
+    dialog.dialogTitle = "Workspace appearance";
+    dialog.dialogBackgroundColour = juce::Colour(0xff1a2a3a);
+    dialog.escapeKeyTriggersCloseButton = true;
+    dialog.useNativeTitleBar = true;
+    dialog.resizable = false;
+    dialog.launchAsync();
+}
 
-    for (size_t i = 0; i < chain.size(); ++i) {
-        size_t idx = i;
-        auto editor = std::make_unique<ProcessorEditor>(chain[i],
-            [this, idx]() {
-                // Move up
-                if (idx > 0) {
-                    auto& dsp = mAudioEngine.getDSPEngine();
-                    auto dspChain = dsp.getChain();
-                    std::vector<std::string> order;
-                    for (auto& proc : dspChain) {
-                        order.push_back(proc->getIdentifier());
-                    }
-                    std::swap(order[idx], order[idx - 1]);
-                    dsp.reorderChain(order);
-                    rebuildChainUI();
-                }
-            },
-            [this, idx]() {
-                // Move down
-                auto& dsp = mAudioEngine.getDSPEngine();
-                auto dspChain = dsp.getChain();
-                if (idx < dspChain.size() - 1) {
-                    std::vector<std::string> order;
-                    for (auto& proc : dspChain) {
-                        order.push_back(proc->getIdentifier());
-                    }
-                    std::swap(order[idx], order[idx + 1]);
-                    dsp.reorderChain(order);
-                    rebuildChainUI();
-                }
-            },
-            [this] { showNAMFolders(); }
-        );
-
-        editor->setNAMModels(mNAMModels, mScanningNAMModels);
-        mViewportContent.addAndMakeVisible(*editor);
-        mProcessorEditors.push_back(std::move(editor));
-    }
-
-    // Set viewport content height dynamically based on number of processors
-    int contentHeight = static_cast<int>(mProcessorEditors.size()) * 140 + 16;
-    mViewportContent.setSize(mViewport.getMaximumVisibleWidth(), contentHeight);
-    
+void MainComponent::applySettings(patch::Settings settings) {
+    mInterface = settings;
+    static_cast<GlassTheme&>(*mTheme).setFontSize(settings.fontSize);
+    mCanvas->setSettings(settings);
     resized();
+    mSettings.setValue("topBottomPanels", settings.endpointPanels == patch::EndpointPanels::topBottom);
+    mSettings.setValue("gridSnap", settings.gridSnap);
+    mSettings.setValue("widgetSnap", settings.widgetSnap);
+    mSettings.setValue("gridSpacing", settings.grid);
+    mSettings.setValue("widgetSnapDistance", settings.magnet);
+    mSettings.setValue("fontSize", static_cast<double>(settings.fontSize));
+    mSettings.setValue("animationSpeed", static_cast<double>(settings.animationSpeed));
+    mSettings.setValue("highlightColour", settings.highlight.toString());
+    mSettings.saveIfNeeded();
+    repaint();
 }
 
 void MainComponent::showNAMFolders() {
@@ -321,24 +508,13 @@ void MainComponent::showNAMFolders() {
 }
 
 void MainComponent::scanNAMModels() {
-    mScanningNAMModels = true;
     const auto request = ++mNAMScanRequest;
-    for (const auto& editor : mProcessorEditors) {
-        editor->setNAMModels(mNAMModels, mScanningNAMModels);
-    }
-
+    mCanvas->startNAMScan();
     const auto folders = mSettings.getValue(namFoldersSetting, GUITARFX_NAM_EXAMPLE_MODELS_DIR);
-    mNAMScanPool.addJob([folders, request, owner = juce::Component::SafePointer<MainComponent>(this)] {
-        juce::MessageManager::callAsync([models = findNAMModels(folders), request, owner]() mutable {
+    mNAMScanPool.addJob([folders, request, owner = SafePointer<MainComponent>(this)] {
+        juce::MessageManager::callAsync([files = findNAMModels(folders), request, owner] {
             auto* component = owner.getComponent();
-            if (component == nullptr || request != component->mNAMScanRequest) {
-                return;
-            }
-            component->mNAMModels = std::move(models);
-            component->mScanningNAMModels = false;
-            for (const auto& editor : component->mProcessorEditors) {
-                editor->setNAMModels(component->mNAMModels, false);
-            }
+            if (component && request == component->mNAMScanRequest) component->mCanvas->setNAMModels(files, false);
         });
     });
 }
@@ -366,49 +542,25 @@ void MainComponent::showAudioSettings() {
 }
 
 void MainComponent::loadPreset() {
-    mFileChooser = std::make_unique<juce::FileChooser>(
-        "Load JSON Preset...",
-        juce::File(),
-        "*.json"
-    );
-
+    mFileChooser = std::make_unique<juce::FileChooser>("Open a patch", juce::File{}, "*.json");
     mFileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this](const juce::FileChooser& chooser) {
-            auto file = chooser.getResult();
-            if (file.existsAsFile()) {
-                std::ifstream ifs(file.getFullPathName().toStdString());
-                if (ifs.is_open()) {
-                    std::stringstream ss;
-                    ss << ifs.rdbuf();
-                    bool success = PresetManager::loadPreset(mAudioEngine.getDSPEngine(), ss.str());
-                    if (success) {
-                        // Preset loaded successfully, rebuild list of editors in the correct order and refresh UI
-                        rebuildChainUI();
-                        for (auto& editor : mProcessorEditors) {
-                            editor->refreshSettingsDisplay();
-                        }
-                    }
-                }
-            }
+        [owner = SafePointer<MainComponent>(this)](const juce::FileChooser& chooser) {
+            auto* c = owner.getComponent();
+            const auto file = chooser.getResult();
+            if (c && file.existsAsFile() && !c->mCanvas->load(file.loadFileAsString().toStdString()))
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Could not open patch",
+                                                       "The file does not describe a valid GuitarFX patch.", {}, c);
         });
 }
 
 void MainComponent::savePreset() {
-    mFileChooser = std::make_unique<juce::FileChooser>(
-        "Save JSON Preset...",
-        juce::File(),
-        "*.json"
-    );
-
+    mFileChooser = std::make_unique<juce::FileChooser>("Save patch", juce::File{}, "*.json");
     mFileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this](const juce::FileChooser& chooser) {
-            auto file = chooser.getResult();
-            if (!file.isDirectory()) {
-                std::string presetJson = PresetManager::savePreset(mAudioEngine.getDSPEngine());
-                std::ofstream ofs(file.getFullPathName().toStdString());
-                if (ofs.is_open()) {
-                    ofs << presetJson;
-                }
-            }
+        [owner = SafePointer<MainComponent>(this)](const juce::FileChooser& chooser) {
+            auto* c = owner.getComponent();
+            const auto file = chooser.getResult();
+            if (c && file != juce::File{} && !file.withFileExtension("json").replaceWithText(c->mCanvas->serialise()))
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Could not save patch",
+                                                       "Check that the folder is writable and try again.", {}, c);
         });
 }

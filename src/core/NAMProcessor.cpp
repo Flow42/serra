@@ -20,10 +20,7 @@ NAMProcessor::NAMProcessor(std::shared_ptr<AsyncAssetLoader> loader)
     mBypassSmoother.setCurrent(1.0f);
 }
 
-NAMProcessor::~NAMProcessor() {
-    // The engine has already stopped audio processing and joined the loader.
-    delete mPendingModel.exchange(nullptr);
-}
+NAMProcessor::~NAMProcessor() = default;
 
 void NAMProcessor::prepare(double sampleRate, int maxBlockSize) {
     mSampleRate = sampleRate;
@@ -48,7 +45,7 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
     float targetBypass = mBypassed.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
 
     // Check for a new model loaded in the background
-    auto* pending = mPendingModel.exchange(nullptr);
+    auto* pending = mLoad->pending.exchange(nullptr);
     if (pending != nullptr) {
         mLoader->decommissionModel(mNewModel.release());
         if (!pending->model) {
@@ -90,13 +87,11 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
             mCurrentModel = std::move(mNewModel);
         }
     } else if (mCurrentModel != nullptr) {
-        // Normal in-place processing
-        std::copy(in, in + numSamples, out);
-        
-        processModel(*mCurrentModel->model, out, numSamples);
+        std::copy(in, in + numSamples, mCurrentModelBuffer.begin());
+        processModel(*mCurrentModel->model, mCurrentModelBuffer.data(), numSamples);
 
         for (int i = 0; i < numSamples; ++i) {
-            float wet = out[i];
+            float wet = mCurrentModelBuffer[static_cast<size_t>(i)];
             float bp = mBypassSmoother.next(targetBypass);
             out[i] = in[i] * (1.0f - bp) + wet * bp;
         }
@@ -139,26 +134,30 @@ void NAMProcessor::setSetting(std::string_view key, std::string_view value) {
         return;
     }
 
-    const std::lock_guard lock(mModelRequestMutex);
-    const auto request = ++mModelRequest;
+    const std::lock_guard lock(mLoad->mutex);
+    const auto request = ++mLoad->request;
     mModelPath = std::string(value);
     if (mModelPath.empty()) {
-        delete mPendingModel.exchange(new NAMModelChange(nullptr));
-        mLoadStatus.store(LoadStatus::empty);
+        delete mLoad->pending.exchange(new NAMModelChange(nullptr));
+        mLoad->status.store(LoadStatus::empty);
         return;
     }
 
-    mLoadStatus.store(LoadStatus::loading);
-    mLoader->requestModelLoad(mModelPath, mSampleRate.load(), [this, request](std::unique_ptr<nam::DSP> model) {
-        const std::lock_guard requestLock(mModelRequestMutex);
-        if (request != mModelRequest) {
+    mLoad->status.store(LoadStatus::loading);
+    mLoader->requestModelLoad(mModelPath, mSampleRate.load(), [weak = std::weak_ptr(mLoad), request](std::unique_ptr<nam::DSP> model) {
+        const auto load = weak.lock();
+        if (!load) {
+            return;
+        }
+        const std::lock_guard requestLock(load->mutex);
+        if (request != load->request) {
             return;
         }
         if (model) {
-            delete mPendingModel.exchange(new NAMModelChange(std::move(model)));
-            mLoadStatus.store(LoadStatus::ready);
+            delete load->pending.exchange(new NAMModelChange(std::move(model)));
+            load->status.store(LoadStatus::ready);
         } else {
-            mLoadStatus.store(LoadStatus::failed);
+            load->status.store(LoadStatus::failed);
         }
     });
 }

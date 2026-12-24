@@ -3,7 +3,9 @@
 #include "guitarfx/ParameterSmoother.h"
 #include "guitarfx/AsyncAssetLoader.h"
 #include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 #include <string>
 
@@ -33,13 +35,20 @@ public:
     std::string getName() const override { return "Cabinet IR Convolver"; }
 
 private:
+    struct IRLoad {
+        ~IRLoad() { delete pending.load(); }
+        std::mutex mutex;
+        std::uint64_t request = 0;
+        std::atomic<std::vector<float>*> pending{nullptr};
+    };
+
     std::shared_ptr<AsyncAssetLoader> mLoader;
     std::atomic<bool> mBypassed{false};
 
     // IR coefficients
     std::vector<float> mCurrentIR;
     std::vector<float> mNewIR;
-    std::atomic<std::vector<float>*> mPendingIR{nullptr};
+    std::shared_ptr<IRLoad> mLoad = std::make_shared<IRLoad>();
 
     std::string mIRPath;
 

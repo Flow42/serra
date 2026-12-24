@@ -82,6 +82,10 @@ target_sources(guitarfx-app PRIVATE
     src/app/AudioEngine.cpp
     src/app/Main.cpp
     src/app/MainComponent.cpp
+    src/app/PatchCanvas.cpp
+    src/app/PatchDocument.cpp
+    src/app/PatchInteractions.cpp
+    src/app/PatchPaint.cpp
 )
 target_include_directories(guitarfx-app PRIVATE src/app)
 set_property(SOURCE src/app/MainComponent.cpp APPEND PROPERTY COMPILE_DEFINITIONS

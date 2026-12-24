@@ -8,14 +8,7 @@ CabinetProcessor::CabinetProcessor(std::shared_ptr<AsyncAssetLoader> loader)
     mBypassSmoother.setCurrent(1.0f);
 }
 
-CabinetProcessor::~CabinetProcessor() {
-    if (mLoader) {
-        std::vector<float>* pending = mPendingIR.exchange(nullptr);
-        if (pending != nullptr) {
-            mLoader->decommissionIRCoefficients(pending);
-        }
-    }
-}
+CabinetProcessor::~CabinetProcessor() = default;
 
 void CabinetProcessor::prepare(double sampleRate, int maxBlockSize) {
     mSampleRate = sampleRate;
@@ -41,7 +34,7 @@ void CabinetProcessor::process(const float* const* inputChannels, int numInputCh
     float targetBypass = mBypassed.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
 
     // Check for a new IR loaded in the background
-    std::vector<float>* pending = mPendingIR.exchange(nullptr);
+    auto* pending = mLoad->pending.exchange(nullptr);
     if (pending != nullptr) {
         // Limit IR size to MAX_IR_SIZE
         if (pending->size() > MAX_IR_SIZE) {
@@ -158,18 +151,23 @@ int CabinetProcessor::getNumParameters() const {
 
 void CabinetProcessor::setSetting(std::string_view key, std::string_view value) {
     if (key == "ir_path") {
+        const std::lock_guard lock(mLoad->mutex);
+        const auto request = ++mLoad->request;
         mIRPath = std::string(value);
         if (mIRPath.empty()) {
             mCurrentIR.clear();
+            mNewIR.clear();
+            mCrossfadeCounter = 0;
+            delete mLoad->pending.exchange(nullptr);
             return;
         }
 
-        mLoader->requestIRLoad(mIRPath, mSampleRate, [this](std::vector<float> ir) {
-            std::vector<float>* expected = nullptr;
-            std::vector<float>* loaded = new std::vector<float>(std::move(ir));
-            if (!mPendingIR.compare_exchange_strong(expected, loaded)) {
-                delete loaded;
-            }
+        mLoader->requestIRLoad(mIRPath, mSampleRate, [weak = std::weak_ptr(mLoad), request](std::vector<float> ir) {
+            const auto load = weak.lock();
+            if (!load) return;
+            const std::lock_guard requestLock(load->mutex);
+            if (request == load->request)
+                delete load->pending.exchange(new std::vector<float>(std::move(ir)));
         });
     }
 }

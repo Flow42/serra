@@ -46,6 +46,28 @@ DSPEngine::~DSPEngine() {
     }
 }
 
+std::shared_ptr<Processor> DSPEngine::createProcessor(const std::string& type) const {
+    if (type == "input" || type == "input_gain") return std::make_shared<InputGainProcessor>();
+    if (type == "noise_gate") return std::make_shared<NoiseGateProcessor>();
+    if (type == "nam") return std::make_shared<NAMProcessor>(mLoader);
+    if (type == "cabinet") return std::make_shared<CabinetProcessor>(mLoader);
+    if (type == "eq") return std::make_shared<EQProcessor>();
+    if (type == "output") return mOutputProcessor;
+    return {};
+}
+
+void DSPEngine::setPatch(std::vector<std::shared_ptr<Processor>> processors,
+                         std::vector<std::shared_ptr<Processor>> route, bool connected) {
+    for (const auto& proc : processors) {
+        if (proc != mOutputProcessor && std::find(mPatchProcessors.begin(), mPatchProcessors.end(), proc) == mPatchProcessors.end())
+            proc->prepare(mSampleRate, mMaxBlockSize);
+    }
+    mPatchProcessors = std::move(processors);
+    mPatchRoute = std::move(route);
+    mPatchConnected = connected;
+    mUsesPatch = true;
+}
+
 void DSPEngine::prepare(double sampleRate, int maxBlockSize) {
     mSampleRate = sampleRate;
     mMaxBlockSize = maxBlockSize;
@@ -56,18 +78,22 @@ void DSPEngine::prepare(double sampleRate, int maxBlockSize) {
     for (auto& proc : mChain) {
         proc->prepare(sampleRate, maxBlockSize);
     }
+    for (auto& proc : mPatchProcessors)
+        if (proc != mOutputProcessor) proc->prepare(sampleRate, maxBlockSize);
     mOutputProcessor->prepare(sampleRate, maxBlockSize);
 }
 
 void DSPEngine::process(const float* const* inputChannels, int numInputChannels,
                          float* const* outputChannels, int numOutputChannels,
                          int numSamples) {
-    auto startTime = std::chrono::high_resolution_clock::now();
+#ifndef NDEBUG
+    const auto startTime = std::chrono::steady_clock::now();
+#endif
 
     ScopedDenormalDisabler denormalDisabler;
 
     // 1. Mono input copy
-    if (numInputChannels > 0 && inputChannels[0] != nullptr) {
+    if ((!mUsesPatch || mPatchConnected) && numInputChannels > 0 && inputChannels[0] != nullptr) {
         std::copy(inputChannels[0], inputChannels[0] + numSamples, mMonoBuffer.begin());
     } else {
         std::fill(mMonoBuffer.begin(), mMonoBuffer.begin() + numSamples, 0.0f);
@@ -77,7 +103,7 @@ void DSPEngine::process(const float* const* inputChannels, int numInputChannels,
     const float* constMonoInput = mMonoBufferPtr;
     float* monoOutput = mMonoBufferPtr;
 
-    for (auto& proc : mChain) {
+    for (auto& proc : mUsesPatch ? mPatchRoute : mChain) {
         proc->process(&constMonoInput, 1, &monoOutput, 1, numSamples);
     }
 
@@ -97,7 +123,8 @@ void DSPEngine::process(const float* const* inputChannels, int numInputChannels,
     }
 
     // 5. Statistics
-    auto endTime = std::chrono::high_resolution_clock::now();
+#ifndef NDEBUG
+    const auto endTime = std::chrono::steady_clock::now();
     float elapsedSec = std::chrono::duration<float>(endTime - startTime).count();
     float deadlineSec = static_cast<float>(numSamples) / static_cast<float>(mSampleRate);
     float currentLoad = elapsedSec / deadlineSec;
@@ -106,12 +133,15 @@ void DSPEngine::process(const float* const* inputChannels, int numInputChannels,
     // Smooth CPU load over time
     load = load + 0.05f * (currentLoad - load);
     mCPULoad.store(load, std::memory_order_relaxed);
+#endif
 }
 
 void DSPEngine::reset() {
     for (auto& proc : mChain) {
         proc->reset();
     }
+    for (auto& proc : mPatchProcessors)
+        if (proc != mOutputProcessor) proc->reset();
     mOutputProcessor->reset();
 }
 

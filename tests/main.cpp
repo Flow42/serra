@@ -308,6 +308,39 @@ bool testNAMModelSelection() {
     ASSERT_TRUE(waitForModel() == NAMProcessor::LoadStatus::ready);
     engine.process(&in, 1, &out, 1, blockSize);
     ASSERT_TRUE(output == expected);
+    modeler->setBypass(true);
+    for (int i = 0; i < 80; ++i) engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_FLOAT_EQ(output.back(), input.back(), 1e-4f);
+    return true;
+}
+
+bool testPatchRouting() {
+    DSPEngine engine;
+    constexpr int blockSize = 128;
+    engine.prepare(48000.0, blockSize);
+    auto inputGain = engine.createProcessor("input");
+    auto gain = engine.createProcessor("input_gain");
+    auto unused = engine.createProcessor("input_gain");
+    ASSERT_TRUE(inputGain && gain && unused && gain != unused);
+    const std::vector<std::shared_ptr<Processor>> processors{inputGain, gain, unused};
+    gain->setParameter(0, 6.0f);
+    unused->setParameter(0, 24.0f);
+
+    const std::vector<float> input(blockSize, 0.125f);
+    std::vector<float> output(blockSize);
+    const float* in = input.data();
+    float* out = output.data();
+    engine.setPatch(processors, {inputGain, gain}, true);
+    for (int i = 0; i < 160; ++i) engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_FLOAT_EQ(output.back(), 0.125f * std::pow(10.0f, 6.0f / 20.0f), 1e-3f);
+
+    engine.setPatch(processors, {inputGain}, true);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(output == input);
+
+    engine.setPatch(processors, {}, false);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0.0f; }));
     return true;
 }
 
@@ -332,6 +365,7 @@ int main() {
     RUN_TEST(testNaNInfRobustness);
     RUN_TEST(testNAMModelLoading);
     RUN_TEST(testNAMModelSelection);
+    RUN_TEST(testPatchRouting);
 
     if (failed) {
         std::cerr << "[==========] Some tests FAILED!\n";

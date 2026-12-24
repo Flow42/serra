@@ -23,6 +23,11 @@ public:
     // Reorders the mono chain processors based on a list of identifiers
     void reorderChain(const std::vector<std::string>& identifierOrder);
 
+    std::shared_ptr<Processor> createProcessor(const std::string& type) const;
+    // The device callback must be excluded while replacing the desktop patch.
+    void setPatch(std::vector<std::shared_ptr<Processor>> processors,
+                  std::vector<std::shared_ptr<Processor>> route, bool connected);
+
     // Retrieve a processor by its unique identifier (e.g. "noise_gate", "nam", "eq")
     std::shared_ptr<Processor> getProcessor(const std::string& identifier) const;
 
@@ -49,6 +54,10 @@ private:
     std::shared_ptr<AsyncAssetLoader> mLoader;
     std::vector<std::shared_ptr<Processor>> mChain;
     std::shared_ptr<Processor> mOutputProcessor;
+    std::vector<std::shared_ptr<Processor>> mPatchProcessors;
+    std::vector<std::shared_ptr<Processor>> mPatchRoute;
+    bool mUsesPatch = false;
+    bool mPatchConnected = false;
 
     // Real-time metrics
     std::atomic<float> mCPULoad{0.0f};

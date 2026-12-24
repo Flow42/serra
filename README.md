@@ -31,7 +31,7 @@ graph TD
 ```
 
 1. **`guitarfx-core` (DSP Engine)**: Real-time safe signal processors. Disables denormals using SSE control registers, utilizes linear/exponential parameter smoothing to avoid clicks, and encapsulates the effect chain.
-2. **`guitarfx-app` (Desktop App)**: GUI standalone client built using JUCE 8, featuring backend configuration (JACK/ALSA), real-time peak/RMS VU meters, dynamic chain reordering via Up/Down buttons, a NAM model selector, a Cabinet IR file picker, and preset import/export.
+2. **`guitarfx-app` (Desktop App)**: A JUCE 8 standalone client with JACK/ALSA selection, input and output metering, an editable patch grid, NAM and cabinet controls, and patch import/export.
 3. **`guitarfx-tests` (Unit Test Suite)**: Automated verification of parameter smoothing, bypass transitions, preset serialization, silence propagation, NaN/Inf robustness, and determinism.
 4. **`guitarfx-benchmark` (Headless Benchmark)**: Measures processing duration against low-latency block deadlines to audit real-time CPU consumption.
 
@@ -39,10 +39,10 @@ graph TD
 
 ## Real-Time Thread Constraints & Optimizations
 
-To avoid audio dropouts (xruns), the real-time audio callback is strictly allocation-free, lock-free, and I/O-free:
+The audio callback uses preallocated processing buffers. The desktop publishes routing changes between callbacks and loads audio assets on a worker thread.
 * **Background Asset Loading**: Model files (`.nam`) and Cabinet IRs (`.wav`) are read and resampled on a worker thread (`AsyncAssetLoader`). Once loaded, they are swapped into the active processor using atomic pointers.
 * **Lock-Free Garbage Collection**: Decommissioned models and IR coefficient vectors are passed to a lock-free Single-Producer Single-Consumer queue (`LockFreePointerQueue`). The loader thread periodically cleans this queue outside of the audio thread.
-* **Direct Convolution**: The circular history buffer in `CabinetProcessor` uses a flat layout of size `2 * MAX_IR_SIZE` where the write index wraps at `MAX_IR_SIZE` and writes are duplicated at `+MAX_IR_SIZE`. This enables a contiguous, vectorizable loop for convolution and makes crossfades real-time safe without any object allocations or deallocations.
+* **Direct Convolution**: The circular history buffer in `CabinetProcessor` uses a flat layout of size `2 * MAX_IR_SIZE` where the write index wraps at `MAX_IR_SIZE` and writes are duplicated at `+MAX_IR_SIZE`. This gives convolution a contiguous history buffer during playback and crossfades.
 * **Brickwall Output Limiter**: A zero-latency safety limiter is integrated into the final output stage to protect hearing and speakers.
 
 ---
@@ -79,6 +79,16 @@ cmake --build build --parallel 8
 ```bash
 ./build/guitarfx-app_artefacts/Release/GuitarFX
 ```
+
+## Editing a patch
+
+- **Input** and **Output** stay in separate panels when the patch scrolls. Choose **Left and right** or **Top and bottom** in **Settings → Workspace appearance → Input / output panels**.
+- Choose a widget from **Add widget** or the canvas context menu, then place it on the grid. Drag a card by its title and resize it from its lower-right corner. Each processor has a minimum size for its full controls.
+- Connect an output dot (filled) to an input dot (outlined). Audio follows the connected route from **Input** to **Output**. Right-click a widget for keyboard-accessible connection actions.
+- Drag on the background to select effects, then use **Group**. Resizing switches between full controls, a compact list, and a title as space allows. The list follows the group's longest side. Right-click the group header and choose **List direction** to force horizontal or vertical order or return to automatic layout.
+- In medium and large groups, drag effects along the group to change their signal order. Pull an effect past the group's edge to detach it.
+- **Save** and **Open** include the layout, routing, groups, and processor settings. Use **Undo** and **Redo**, or **Ctrl+Z** and **Ctrl+Y**, for patch edits. **Settings → Workspace appearance** controls snapping, font size, animation speed, and highlight colour.
+- CPU and XRuns appear in Debug builds.
 
 In the **Neural Amp Modeler** card, choose a `.nam` model from the dropdown. The app searches
 the Neural Amp Modeler dependency's examples directory by default and loads models when selected.

@@ -1,323 +1,296 @@
 #pragma once
+
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "guitarfx/NAMProcessor.h"
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <vector>
 
-class ProcessorEditor : public juce::Component, public juce::Slider::Listener, public juce::Button::Listener {
+class ProcessorEditor : public juce::Component {
 public:
-    ProcessorEditor(std::shared_ptr<Processor> processor, std::function<void()> onMoveUp,
-                    std::function<void()> onMoveDown, std::function<void()> onNAMFolders)
-        : mProcessor(processor), mOnMoveUp(onMoveUp), mOnMoveDown(onMoveDown) {
-        
-        // Bypass Toggle Button
-        mBypassButton.setButtonText("Bypass");
-        mBypassButton.setToggleState(mProcessor->isBypassed(), juce::dontSendNotification);
-        mBypassButton.addListener(this);
-        addAndMakeVisible(mBypassButton);
+    struct Actions {
+        std::function<void()> beginParameter;
+        std::function<void()> endParameter;
+        std::function<void(int, float)> parameter;
+        std::function<void(bool)> bypass;
+        std::function<void(const std::string&)> asset;
+        std::function<void()> folders;
+    };
 
-        // Reordering Buttons
-        mUpButton.setButtonText("▲");
-        mUpButton.addListener(this);
-        addAndMakeVisible(mUpButton);
-
-        mDownButton.setButtonText("▼");
-        mDownButton.addListener(this);
-        addAndMakeVisible(mDownButton);
-
-        // Name Label
-        mNameLabel.setText(mProcessor->getName(), juce::dontSendNotification);
-        mNameLabel.setFont(juce::Font(14.0f, juce::Font::bold));
-        addAndMakeVisible(mNameLabel);
-
-        std::string identifier = mProcessor->getIdentifier();
-        mIsCab = (identifier == "cabinet");
-        mNAM = std::dynamic_pointer_cast<NAMProcessor>(mProcessor);
+    ProcessorEditor(std::shared_ptr<Processor> processor, bool meter, Actions actions)
+        : mProcessor(std::move(processor)), mActions(std::move(actions)),
+          mNAM(std::dynamic_pointer_cast<NAMProcessor>(mProcessor)), mMeter(meter) {
+        mBypass.setButtonText("Bypass");
+        mBypass.setClickingTogglesState(true);
+        mBypass.onClick = [this] { mActions.bypass(mBypass.getToggleState()); };
+        addAndMakeVisible(mBypass);
+        const auto type = mProcessor->getIdentifier();
 
         if (mNAM) {
-            mNAMSelector.setName("NAM model");
-            mNAMSelector.onChange = [this] {
-                const int index = mNAMSelector.getSelectedItemIndex();
-                if (index >= 0 && static_cast<size_t>(index) < mNAMModels.size()) {
-                    mNAMStatus.setText("Loading model...", juce::dontSendNotification);
-                    mNAM->setSetting("model_path", mNAMModels[static_cast<size_t>(index)].getFullPathName().toStdString());
-                    refreshNAMLoadStatus();
+            mModels.setName("NAM model");
+            mModels.onChange = [this] {
+                const int item = mModels.getSelectedItemIndex();
+                if (item >= 0 && static_cast<size_t>(item) < mFiles.size()) {
+                    mAssetStatus.setText("Loading model...", juce::dontSendNotification);
+                    mActions.asset(mFiles[static_cast<size_t>(item)].getFullPathName().toStdString());
                 }
             };
-            mNAMFolders.setButtonText("Folders...");
-            mNAMFolders.onClick = std::move(onNAMFolders);
-            addAndMakeVisible(mNAMSelector);
-            addAndMakeVisible(mNAMFolders);
-            addAndMakeVisible(mNAMStatus);
+            mAssetButton.setButtonText("Folders...");
+            mAssetButton.onClick = mActions.folders;
+            addAndMakeVisible(mModels);
+        } else if (type == "cabinet") {
+            mAssetButton.setButtonText("Load IR...");
+            mAssetButton.onClick = [this] {
+                mChooser = std::make_unique<juce::FileChooser>("Choose a cabinet IR", juce::File{}, "*.wav");
+                mChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                    [owner = SafePointer<ProcessorEditor>(this)](const juce::FileChooser& chooser) {
+                        auto* editor = owner.getComponent();
+                        const auto file = chooser.getResult();
+                        if (editor && file.existsAsFile()) {
+                            editor->mActions.asset(file.getFullPathName().toStdString());
+                            editor->refresh();
+                        }
+                    });
+            };
+        }
+        mHasAsset = mNAM || type == "cabinet";
+        if (mHasAsset) {
+            addAndMakeVisible(mAssetButton);
+            addAndMakeVisible(mAssetStatus);
         }
 
-        if (mIsCab) {
-            mFileButton.setButtonText("Load IR...");
-            mFileButton.addListener(this);
-            addAndMakeVisible(mFileButton);
-
-            mFileNameLabel.setFont(juce::Font(11.0f, juce::Font::italic));
-            std::string currentPath = mProcessor->getSetting("ir_path");
-            if (!currentPath.empty()) {
-                mFileNameLabel.setText(juce::File(currentPath).getFileName(), juce::dontSendNotification);
+        for (int i = 0; i < mProcessor->getNumParameters(); ++i) {
+            auto slider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            const auto name = mProcessor->getParameterName(i);
+            slider->setName(name);
+            slider->setScrollWheelEnabled(false);
+            slider->setTextBoxStyle(juce::Slider::TextBoxRight, false, 58, 22);
+            if (type == "noise_gate") {
+                if (i == 0) slider->setRange(-100, 0, 0.5);
+                if (i == 1) slider->setRange(0.1, 100, 0.1);
+                if (i == 2) slider->setRange(10, 1000, 1);
+                if (i == 3) slider->setRange(0, 500, 1);
+                slider->setTextValueSuffix(i == 0 ? " dB" : " ms");
+            } else if (type == "eq") {
+                if (i < 3) slider->setRange(-12, 12, 0.1);
+                if (i == 3) slider->setRange(20, 500, 1);
+                if (i == 4) slider->setRange(200, 5000, 1);
+                if (i == 5) slider->setRange(2000, 20000, 1);
+                slider->setTextValueSuffix(i < 3 ? " dB" : " Hz");
             } else {
-                mFileNameLabel.setText("No file loaded", juce::dontSendNotification);
+                slider->setRange(-60, 24, 0.1);
+                slider->setTextValueSuffix(" dB");
             }
-            addAndMakeVisible(mFileNameLabel);
-        }
-
-        // Dynamically build sliders for all parameters
-        int numParams = mProcessor->getNumParameters();
-        for (int i = 0; i < numParams; ++i) {
-            auto slider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
-            
-            // Set slider ranges based on parameter indices (standard matching in our processors)
-            if (identifier == "input_gain") {
-                slider->setRange(-60.0, 24.0, 0.1);
-            } else if (identifier == "noise_gate") {
-                if (i == 0) slider->setRange(-100.0, 0.0, 0.5);      // Threshold
-                else if (i == 1) slider->setRange(0.1, 100.0, 0.1);   // Attack
-                else if (i == 2) slider->setRange(1.0, 1000.0, 1.0);  // Release
-                else if (i == 3) slider->setRange(0.0, 500.0, 1.0);   // Hold
-            } else if (identifier == "eq") {
-                if (i < 3) slider->setRange(-12.0, 12.0, 0.1);        // Gains
-                else if (i == 3) slider->setRange(20.0, 500.0, 1.0);  // Low Freq
-                else if (i == 4) slider->setRange(200.0, 5000.0, 1.0);// Mid Freq
-                else if (i == 5) slider->setRange(2000.0, 20000.0, 1.0);// High Freq
-            } else if (identifier == "output") {
-                slider->setRange(-60.0, 24.0, 0.1);
-            }
-
-            slider->setValue(mProcessor->getParameter(i), juce::dontSendNotification);
-            slider->addListener(this);
-            addAndMakeVisible(*slider);
-            mSliders.push_back(std::move(slider));
-
+            slider->onDragStart = mActions.beginParameter;
+            slider->onDragEnd = mActions.endParameter;
+            slider->onValueChange = [this, i, control = slider.get()] {
+                mActions.parameter(i, static_cast<float>(control->getValue()));
+            };
             auto label = std::make_unique<juce::Label>();
-            label->setText(mProcessor->getParameterName(i), juce::dontSendNotification);
-            label->setFont(juce::Font(10.0f));
-            label->setJustificationType(juce::Justification::centred);
+            label->setText(name, juce::dontSendNotification);
+            label->setInterceptsMouseClicks(false, false);
             addAndMakeVisible(*label);
-            mSliderLabels.push_back(std::move(label));
+            addAndMakeVisible(*slider);
+            mLabels.push_back(std::move(label));
+            mSliders.push_back(std::move(slider));
         }
-
-        updateBypassState();
+        refresh();
     }
 
-    ~ProcessorEditor() override {
-        for (auto& s : mSliders) {
-            s->removeListener(this);
-        }
-        mBypassButton.removeListener(this);
-        mUpButton.removeListener(this);
-        mDownButton.removeListener(this);
-        if (mIsCab) {
-            mFileButton.removeListener(this);
-        }
+    void setAppearance(float fontSize, juce::Colour highlight) {
+        mHighlight = highlight;
+        for (auto& label : mLabels) label->setFont(juce::Font(juce::FontOptions(fontSize - 1.0f)));
+        mAssetStatus.setFont(juce::Font(juce::FontOptions(fontSize - 1.0f)));
+        for (auto& slider : mSliders) slider->setColour(juce::Slider::trackColourId, highlight);
+        repaint();
     }
 
-    void setNAMModels(const std::vector<juce::File>& models, bool scanning) {
-        if (!mNAM) {
-            return;
-        }
+    void setLevels(float left, float right = -1.0f) {
+        if (!mMeter) return;
+        mLeft = left;
+        mRight = right;
+        repaint(mMeterBounds);
+    }
 
-        mNAMModels = models;
-        mNAMSelector.clear(juce::dontSendNotification);
-        mNAMSelector.setEnabled(!models.empty());
-        mNAMSelector.setTextWhenNothingSelected(scanning && models.empty() ? "Scanning folders..."
-            : models.empty() ? "No NAM models found" : "Choose a NAM model");
+    void setHorizontalLayout(bool horizontal) {
+        if (mHorizontal == horizontal) return;
+        mHorizontal = horizontal;
+        resized();
+    }
 
-        for (size_t i = 0; i < models.size(); ++i) {
-            const auto& file = models[i];
+    void setNAMModels(const std::vector<juce::File>& files, bool scanning) {
+        if (!mNAM) return;
+        mFiles = files;
+        mModels.clear(juce::dontSendNotification);
+        mModels.setEnabled(!files.empty());
+        const auto placeholder = files.empty() ? (scanning ? "Scanning folders..." : "No NAM models found") : "Choose a NAM model";
+        mModels.setTextWhenNothingSelected(placeholder);
+        for (size_t i = 0; i < files.size(); ++i) {
+            const auto& file = files[i];
             const auto name = file.getFileName();
-            const bool duplicate = (i > 0 && name.equalsIgnoreCase(models[i - 1].getFileName()))
-                || (i + 1 < models.size() && name.equalsIgnoreCase(models[i + 1].getFileName()));
-            mNAMSelector.addItem(duplicate ? name + " (" + file.getParentDirectory().getFullPathName() + ")" : name,
-                                 static_cast<int>(i + 1));
+            const bool duplicate = (i > 0 && name.equalsIgnoreCase(files[i - 1].getFileName()))
+                || (i + 1 < files.size() && name.equalsIgnoreCase(files[i + 1].getFileName()));
+            mModels.addItem(duplicate ? name + " (" + file.getParentDirectory().getFullPathName() + ")" : name,
+                            static_cast<int>(i + 1));
         }
+        refreshAsset();
+    }
 
-        const auto path = mNAM->getSetting("model_path");
-        if (!path.empty() && mNAM->getLoadStatus() != NAMProcessor::LoadStatus::failed) {
-            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
-            const auto it = std::find(models.begin(), models.end(), file);
-            if (it != models.end()) {
-                mNAMSelector.setSelectedItemIndex(static_cast<int>(it - models.begin()), juce::dontSendNotification);
+    void refreshAsset() {
+        if (mNAM) {
+            const auto path = mNAM->getSetting("model_path");
+            if (path.empty() || mNAM->getLoadStatus() == NAMProcessor::LoadStatus::failed) {
+                mModels.setSelectedId(0, juce::dontSendNotification);
             } else {
-                mNAMSelector.setText(file.getFileName() + " (outside folders)", juce::dontSendNotification);
+                const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
+                const auto it = std::find(mFiles.begin(), mFiles.end(), file);
+                if (it != mFiles.end())
+                    mModels.setSelectedItemIndex(static_cast<int>(it - mFiles.begin()), juce::dontSendNotification);
+                else
+                    mModels.setText(file.getFileName() + " (outside folders)", juce::dontSendNotification);
             }
+            refreshNAMLoadStatus();
+        } else if (mHasAsset) {
+            const auto path = mProcessor->getSetting("ir_path");
+            mAssetStatus.setText(path.empty() ? "No impulse response" :
+                juce::File::getCurrentWorkingDirectory().getChildFile(path).getFileName(), juce::dontSendNotification);
         }
-        refreshNAMLoadStatus();
     }
 
     void refreshNAMLoadStatus() {
-        if (!mNAM) {
-            return;
+        if (!mNAM) return;
+        juce::String status;
+        const auto load = mNAM->getLoadStatus();
+        if (load == NAMProcessor::LoadStatus::loading) status = "Loading model...";
+        if (load == NAMProcessor::LoadStatus::failed) {
+            const auto path = mNAM->getSetting("model_path");
+            status = "Could not load " + juce::File::getCurrentWorkingDirectory().getChildFile(path).getFileName();
+            if (status != mAssetStatus.getText()) mModels.setSelectedId(0, juce::dontSendNotification);
         }
-        juce::String message;
-        switch (mNAM->getLoadStatus()) {
-            case NAMProcessor::LoadStatus::loading:
-                message = "Loading model...";
-                break;
-            case NAMProcessor::LoadStatus::failed:
-                message = "Could not load "
-                    + juce::File::getCurrentWorkingDirectory().getChildFile(mNAM->getSetting("model_path")).getFileName();
-                if (message != mNAMStatus.getText()) {
-                    mNAMSelector.setSelectedId(0, juce::dontSendNotification);
-                }
-                break;
-            case NAMProcessor::LoadStatus::ready:
-            case NAMProcessor::LoadStatus::empty:
-                break;
-        }
-        mNAMStatus.setText(message, juce::dontSendNotification);
+        mAssetStatus.setText(status, juce::dontSendNotification);
     }
 
-    void refreshSettingsDisplay() {
-        // Refresh filename if loaded from preset
-        if (mIsCab) {
-            std::string currentPath = mProcessor->getSetting("ir_path");
-            if (!currentPath.empty()) {
-                mFileNameLabel.setText(juce::File(currentPath).getFileName(), juce::dontSendNotification);
-            } else {
-                mFileNameLabel.setText("No file loaded", juce::dontSendNotification);
-            }
-        }
-        // Refresh slider values
-        for (size_t i = 0; i < mSliders.size(); ++i) {
+    void refresh() {
+        mBypass.setToggleState(mProcessor->isBypassed(), juce::dontSendNotification);
+        mBypass.setButtonText(mProcessor->isBypassed() ? "Bypassed" : "Bypass");
+        for (size_t i = 0; i < mSliders.size(); ++i)
             mSliders[i]->setValue(mProcessor->getParameter(static_cast<int>(i)), juce::dontSendNotification);
-        }
-        // Refresh bypass
-        mBypassButton.setToggleState(mProcessor->isBypassed(), juce::dontSendNotification);
-        updateBypassState();
-    }
-
-    void paint(juce::Graphics& g) override {
-        auto bounds = getLocalBounds().toFloat();
-        
-        // Draw a premium glassmorphic border and background
-        g.setColour(juce::Colour(0x1a23232f));
-        g.fillRoundedRectangle(bounds, 8.0f);
-
-        g.setColour(mProcessor->isBypassed() ? juce::Colour(0x33ffffff) : juce::Colour(0xff00e1ff));
-        g.drawRoundedRectangle(bounds, 8.0f, 1.5f);
+        refreshAsset();
     }
 
     void resized() override {
-        auto bounds = getLocalBounds();
-        
-        // Layout top bar (Name, Bypass, Reorder buttons)
-        auto topBar = bounds.removeFromTop(40).reduced(8, 4);
-        mNameLabel.setBounds(topBar.removeFromLeft(150));
-        
-        mDownButton.setBounds(topBar.removeFromRight(24));
-        topBar.removeFromRight(4);
-        mUpButton.setBounds(topBar.removeFromRight(24));
-        topBar.removeFromRight(8);
-        mBypassButton.setBounds(topBar.removeFromRight(70));
-
-        if (mNAM) {
-            auto modelBar = bounds.removeFromTop(34).reduced(8, 3);
-            mNAMFolders.setBounds(modelBar.removeFromRight(86));
-            modelBar.removeFromRight(8);
-            mNAMSelector.setBounds(modelBar);
-            mNAMStatus.setBounds(bounds.removeFromTop(22).reduced(8, 0));
-        }
-
-        if (mIsCab) {
-            auto fileBar = bounds.removeFromTop(30).reduced(8, 2);
-            mFileButton.setBounds(fileBar.removeFromLeft(100));
-            fileBar.removeFromLeft(8);
-            mFileNameLabel.setBounds(fileBar);
-        }
-
-        // Layout sliders
-        int numSliders = static_cast<int>(mSliders.size());
-        if (numSliders > 0) {
-            int sliderWidth = bounds.getWidth() / numSliders;
-            for (int i = 0; i < numSliders; ++i) {
-                auto area = bounds.getX() + (i * sliderWidth);
-                auto sliderArea = juce::Rectangle<int>(area, bounds.getY(), sliderWidth, bounds.getHeight() - 15);
-                mSliders[static_cast<size_t>(i)]->setBounds(sliderArea.reduced(4));
-                
-                auto labelArea = juce::Rectangle<int>(area, bounds.getBottom() - 18, sliderWidth, 15);
-                mSliderLabels[static_cast<size_t>(i)]->setBounds(labelArea);
+        auto body = getLocalBounds().reduced(12, 6);
+        auto header = mMeter && mHorizontal ? body.removeFromLeft(106) : body.removeFromTop(32);
+        if (mMeter && mHorizontal)
+            mBypass.setBounds(header.removeFromBottom(27).withTrimmedRight(23));
+        else
+            mBypass.setBounds(header.removeFromRight(76).reduced(0, 4));
+        body.removeFromTop(mMeter && mHorizontal ? 5 : 6);
+        if (mHasAsset) {
+            auto row = body.removeFromTop(29);
+            if (mHorizontal) {
+                mAssetButton.setBounds(row.removeFromRight(86));
+                row.removeFromRight(7);
+                if (mNAM) mModels.setBounds(row);
+                mAssetStatus.setBounds(mNAM ? body.removeFromTop(24) : row);
+            } else {
+                if (mNAM) mModels.setBounds(row);
+                else mAssetStatus.setBounds(row);
+                mAssetButton.setBounds(body.removeFromTop(27).withWidth(86));
+                if (mNAM) mAssetStatus.setBounds(body.removeFromTop(21));
             }
         }
-    }
-
-    void sliderValueChanged(juce::Slider* slider) override {
+        if (mMeter && mHorizontal) {
+            mMeterBounds = body.removeFromRight(body.getWidth() / 2).reduced(12, 12);
+            if (!mSliders.empty()) {
+                auto row = body.withSizeKeepingCentre(body.getWidth(), 30);
+                mLabels.front()->setBounds(row.removeFromLeft(42));
+                mSliders.front()->setBounds(row);
+            }
+            return;
+        }
+        if (mMeter) {
+            auto controls = body.removeFromTop(34);
+            if (!mSliders.empty()) {
+                mLabels.front()->setBounds(controls.removeFromLeft(50));
+                mSliders.front()->setBounds(controls);
+            }
+            mMeterBounds = body.reduced(5, 15);
+            return;
+        }
+        if (mHorizontal && mSliders.size() > 1) {
+            for (size_t i = 0; i < mSliders.size(); ++i) {
+                auto column = body.removeFromLeft(body.getWidth() / static_cast<int>(mSliders.size() - i)).reduced(3, 0);
+                mLabels[i]->setBounds(column.removeFromTop(25));
+                mSliders[i]->setBounds(column.removeFromTop(26));
+            }
+            return;
+        }
+        const int rowHeight = mSliders.empty() ? 0 : std::min(34, body.getHeight() / static_cast<int>(mSliders.size()));
         for (size_t i = 0; i < mSliders.size(); ++i) {
-            if (mSliders[i].get() == slider) {
-                mProcessor->setParameter(static_cast<int>(i), static_cast<float>(slider->getValue()));
-                break;
-            }
+            auto row = body.removeFromTop(rowHeight);
+            mLabels[i]->setBounds(row.removeFromLeft(std::min(96, row.getWidth() * 39 / 100)));
+            mSliders[i]->setBounds(row);
         }
     }
 
-    void buttonClicked(juce::Button* button) override {
-        if (button == &mBypassButton) {
-            mProcessor->setBypass(mBypassButton.getToggleState());
-            updateBypassState();
-        } else if (button == &mUpButton) {
-            if (mOnMoveUp) mOnMoveUp();
-        } else if (button == &mDownButton) {
-            if (mOnMoveDown) mOnMoveDown();
-        } else if (button == &mFileButton) {
-            mFileChooser = std::make_unique<juce::FileChooser>(
-                "Select Cabinet IR WAV File...",
-                juce::File(),
-                "*.wav"
-            );
-            mFileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& chooser) {
-                    auto file = chooser.getResult();
-                    if (file.existsAsFile()) {
-                        mProcessor->setSetting("ir_path", file.getFullPathName().toStdString());
-                        mFileNameLabel.setText(file.getFileName(), juce::dontSendNotification);
-                    }
-                });
+    void paint(juce::Graphics& g) override {
+        if (!mMeter) return;
+        auto bars = mMeterBounds.toFloat();
+        const int count = mRight < 0.0f ? 1 : 2;
+        if (!mHorizontal) {
+            auto scale = bars.removeFromRight(38);
+            bars.removeFromRight(5);
+            const auto barWidth = bars.getWidth() / static_cast<float>(count);
+            for (int channel = 0; channel < count; ++channel) {
+                auto bar = bars.removeFromLeft(barWidth).reduced(4, 0);
+                const float peak = channel == 0 ? mLeft : mRight;
+                const float fill = std::clamp((juce::Decibels::gainToDecibels(peak, -60.0f) + 60.0f) / 60.0f, 0.0f, 1.0f);
+                g.setColour(juce::Colour(0x56111e2b));
+                g.fillRoundedRectangle(bar, 5);
+                g.setGradientFill({mHighlight.withAlpha(0.52f), bar.getBottomLeft(),
+                    peak > 0.98f ? juce::Colour(0xfff39576) : mHighlight, bar.getTopLeft(), false});
+                g.fillRoundedRectangle(bar.withTop(bar.getBottom() - bar.getHeight() * fill), 5);
+            }
+            g.setFont(juce::Font(juce::FontOptions(12.0f)));
+            for (int db : {0, -6, -12, -18, -24, -36, -48, -60}) {
+                const auto y = scale.getY() - scale.getHeight() * static_cast<float>(db) / 60.0f;
+                g.setColour(juce::Colour(0x344c6c7d));
+                g.drawHorizontalLine(juce::roundToInt(y), static_cast<float>(mMeterBounds.getX()), scale.getX() - 3);
+                g.setColour(juce::Colour(0xffb1c9ce));
+                g.drawText(juce::String(db), scale.withY(y - 9).withHeight(18), juce::Justification::centredRight);
+            }
+            return;
+        }
+        for (int channel = 0; channel < count; ++channel) {
+            auto bar = bars.removeFromTop(mMeterBounds.toFloat().getHeight() / static_cast<float>(count)).reduced(0, 3);
+            g.setColour(juce::Colour(0x282c4d58));
+            g.fillRoundedRectangle(bar, 3);
+            const float peak = channel == 0 ? mLeft : mRight;
+            const float fill = std::clamp((20.0f * std::log10(std::max(peak, 0.001f)) + 60.0f) / 60.0f, 0.0f, 1.0f);
+            g.setColour(peak > 0.98f ? juce::Colour(0xfff39576) : mHighlight);
+            g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * fill), 3);
         }
     }
 
 private:
-    void updateBypassState() {
-        bool bypassed = mProcessor->isBypassed();
-        float alpha = bypassed ? 0.4f : 1.0f;
-        
-        for (auto& s : mSliders) s->setAlpha(alpha);
-        for (auto& l : mSliderLabels) l->setAlpha(alpha);
-        if (mNAM) {
-            mNAMSelector.setAlpha(alpha);
-        }
-        if (mIsCab) {
-            mFileButton.setAlpha(alpha);
-            mFileNameLabel.setAlpha(alpha);
-        }
-        repaint();
-    }
-
     std::shared_ptr<Processor> mProcessor;
-    std::function<void()> mOnMoveUp;
-    std::function<void()> mOnMoveDown;
-
-    juce::ToggleButton mBypassButton;
-    juce::TextButton mUpButton;
-    juce::TextButton mDownButton;
-    juce::Label mNameLabel;
-
+    Actions mActions;
     std::shared_ptr<NAMProcessor> mNAM;
-    std::vector<juce::File> mNAMModels;
-    juce::ComboBox mNAMSelector;
-    juce::TextButton mNAMFolders;
-    juce::Label mNAMStatus;
-
-    bool mIsCab = false;
-    juce::TextButton mFileButton;
-    juce::Label mFileNameLabel;
-    std::unique_ptr<juce::FileChooser> mFileChooser;
-
-    // Parameters Sliders
+    bool mMeter;
+    bool mHasAsset = false;
+    bool mHorizontal = false;
+    float mLeft = 0.0f;
+    float mRight = -1.0f;
+    juce::Colour mHighlight;
+    juce::Rectangle<int> mMeterBounds;
+    juce::TextButton mBypass;
+    juce::ComboBox mModels;
+    juce::TextButton mAssetButton;
+    juce::Label mAssetStatus;
+    std::vector<juce::File> mFiles;
     std::vector<std::unique_ptr<juce::Slider>> mSliders;
-    std::vector<std::unique_ptr<juce::Label>> mSliderLabels;
+    std::vector<std::unique_ptr<juce::Label>> mLabels;
+    std::unique_ptr<juce::FileChooser> mChooser;
 };

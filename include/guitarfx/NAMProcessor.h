@@ -29,7 +29,7 @@ public:
 
     void setSetting(std::string_view key, std::string_view value) override;
     std::string getSetting(std::string_view key) const override;
-    LoadStatus getLoadStatus() const { return mLoadStatus.load(); }
+    LoadStatus getLoadStatus() const { return mLoad->status.load(); }
 
     bool isBypassed() const override { return mBypassed; }
     void setBypass(bool bypassed) override { mBypassed = bypassed; }
@@ -38,17 +38,22 @@ public:
     std::string getName() const override { return "Neural Amp Modeler"; }
 
 private:
+    struct ModelLoad {
+        ~ModelLoad() { delete pending.load(); }
+        std::mutex mutex;
+        std::uint64_t request = 0;
+        std::atomic<NAMModelChange*> pending{nullptr};
+        std::atomic<LoadStatus> status{LoadStatus::empty};
+    };
+
     std::shared_ptr<AsyncAssetLoader> mLoader;
     std::atomic<bool> mBypassed{false};
 
     std::unique_ptr<NAMModelChange> mCurrentModel;
     std::unique_ptr<NAMModelChange> mNewModel;
-    std::atomic<NAMModelChange*> mPendingModel{nullptr};
+    std::shared_ptr<ModelLoad> mLoad = std::make_shared<ModelLoad>();
 
     std::string mModelPath;
-    std::mutex mModelRequestMutex;
-    std::uint64_t mModelRequest = 0;
-    std::atomic<LoadStatus> mLoadStatus{LoadStatus::empty};
 
     int mCrossfadeDurationSamples = 512;
     int mCrossfadeCounter = 0;
