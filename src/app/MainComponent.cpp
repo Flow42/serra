@@ -1,11 +1,100 @@
 #include "MainComponent.h"
 #include "guitarfx/PresetManager.h"
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
+namespace {
+constexpr auto namFoldersSetting = "namSearchFolders";
+
+juce::File settingsFile() {
+    const auto configHome = juce::SystemStats::getEnvironmentVariable("XDG_CONFIG_HOME", {});
+    const auto configDirectory = configHome.startsWithChar(juce::File::getSeparatorChar())
+        ? juce::File(configHome)
+        : juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+    return configDirectory.getChildFile("GuitarFX/GuitarFX.settings");
+}
+
+std::vector<juce::File> findNAMModels(const juce::String& folders) {
+    std::vector<juce::File> models;
+    for (const auto& folder : juce::StringArray::fromLines(folders)) {
+        if (!juce::File::isAbsolutePath(folder)) {
+            continue;
+        }
+        for (const auto& entry : juce::RangedDirectoryIterator(juce::File(folder), true, "*",
+                 juce::File::findFiles, juce::File::FollowSymlinks::noCycles)) {
+            auto file = entry.getFile();
+            if (file.getFileExtension().equalsIgnoreCase(".nam")) {
+                models.push_back(std::move(file));
+            }
+        }
+    }
+
+    std::sort(models.begin(), models.end(), [](const juce::File& lhs, const juce::File& rhs) {
+        const int byName = lhs.getFileName().compareIgnoreCase(rhs.getFileName());
+        return byName != 0 ? byName < 0 : lhs.getFullPathName().compare(rhs.getFullPathName()) < 0;
+    });
+    models.erase(std::unique(models.begin(), models.end()), models.end());
+    return models;
+}
+
+class NAMFoldersEditor : public juce::Component {
+public:
+    NAMFoldersEditor(const juce::String& folders,
+                     std::function<juce::String(const juce::String&)> save) {
+        mInstructions.setText("Enter one absolute folder path per line. Subfolders are included.",
+                              juce::dontSendNotification);
+        mPaths.setName("NAM search folders");
+        mPaths.setMultiLine(true);
+        mPaths.setReturnKeyStartsNewLine(true);
+        mPaths.setText(folders, false);
+
+        mSave.setButtonText("Save and rescan");
+        mSave.onClick = [this, save = std::move(save)] {
+            const auto error = save(mPaths.getText());
+            if (error.isNotEmpty()) {
+                mError.setText(error, juce::dontSendNotification);
+            } else if (auto* dialog = findParentComponentOfClass<juce::DialogWindow>()) {
+                dialog->exitModalState(1);
+            }
+        };
+        mCancel.setButtonText("Cancel");
+        mCancel.onClick = [this] {
+            if (auto* dialog = findParentComponentOfClass<juce::DialogWindow>()) {
+                dialog->exitModalState(0);
+            }
+        };
+        addAndMakeVisible(mInstructions);
+        addAndMakeVisible(mPaths);
+        addAndMakeVisible(mError);
+        addAndMakeVisible(mSave);
+        addAndMakeVisible(mCancel);
+        setSize(540, 270);
+    }
+
+    void resized() override {
+        auto bounds = getLocalBounds().reduced(12);
+        mInstructions.setBounds(bounds.removeFromTop(26));
+        auto footer = bounds.removeFromBottom(30);
+        mSave.setBounds(footer.removeFromRight(135));
+        footer.removeFromRight(8);
+        mCancel.setBounds(footer.removeFromRight(72));
+        mError.setBounds(bounds.removeFromBottom(26));
+        mPaths.setBounds(bounds);
+    }
+
+private:
+    juce::Label mInstructions;
+    juce::TextEditor mPaths;
+    juce::Label mError;
+    juce::TextButton mSave;
+    juce::TextButton mCancel;
+};
+}
+
 MainComponent::MainComponent()
-    : mInputMeter(false), mOutputMeter(true) {
+    : mInputMeter(false), mOutputMeter(true), mSettings(settingsFile(), juce::PropertiesFile::Options{}) {
     
     // Header Buttons
     mAudioSettingsButton.setButtonText("Audio Settings");
@@ -53,6 +142,7 @@ MainComponent::MainComponent()
     // Initialise audio engine and build default chain UI
     mAudioEngine.initialise();
     rebuildChainUI();
+    scanNAMModels();
 
     setSize(720, 680);
     startTimerHz(30); // Meter and diagnostics tick
@@ -119,6 +209,10 @@ void MainComponent::timerCallback() {
 
     int xruns = mAudioEngine.getDSPEngine().getXRuns();
     mXRunLabel.setText("XRuns: " + juce::String(xruns), juce::dontSendNotification);
+
+    for (const auto& editor : mProcessorEditors) {
+        editor->refreshNAMLoadStatus();
+    }
 }
 
 void MainComponent::buttonClicked(juce::Button* button) {
@@ -167,9 +261,11 @@ void MainComponent::rebuildChainUI() {
                     dsp.reorderChain(order);
                     rebuildChainUI();
                 }
-            }
+            },
+            [this] { showNAMFolders(); }
         );
 
+        editor->setNAMModels(mNAMModels, mScanningNAMModels);
         mViewportContent.addAndMakeVisible(*editor);
         mProcessorEditors.push_back(std::move(editor));
     }
@@ -179,6 +275,72 @@ void MainComponent::rebuildChainUI() {
     mViewportContent.setSize(mViewport.getMaximumVisibleWidth(), contentHeight);
     
     resized();
+}
+
+void MainComponent::showNAMFolders() {
+    const auto folders = mSettings.getValue(namFoldersSetting, GUITARFX_NAM_EXAMPLE_MODELS_DIR);
+    auto content = std::make_unique<NAMFoldersEditor>(folders,
+        [owner = juce::Component::SafePointer<MainComponent>(this)](const juce::String& text) -> juce::String {
+            auto* component = owner.getComponent();
+            if (component == nullptr) {
+                return {};
+            }
+
+            juce::StringArray paths;
+            for (const auto& line : juce::StringArray::fromLines(text)) {
+                const auto path = line.trim();
+                if (path.isEmpty()) {
+                    continue;
+                }
+                if (!juce::File::isAbsolutePath(path)) {
+                    return "Use absolute folder paths or paths starting with ~/.";
+                }
+                paths.addIfNotAlreadyThere(juce::File(path).getFullPathName());
+            }
+
+            auto& settings = component->mSettings;
+            const auto previous = settings.getValue(namFoldersSetting, GUITARFX_NAM_EXAMPLE_MODELS_DIR);
+            settings.setValue(namFoldersSetting, paths.joinIntoString("\n"));
+            if (!settings.saveIfNeeded()) {
+                settings.setValue(namFoldersSetting, previous);
+                return "Could not save search folders.";
+            }
+            component->scanNAMModels();
+            return {};
+        });
+
+    juce::DialogWindow::LaunchOptions dialog;
+    dialog.content.setOwned(content.release());
+    dialog.componentToCentreAround = this;
+    dialog.dialogTitle = "NAM Search Folders";
+    dialog.dialogBackgroundColour = juce::Colour(0xff22222a);
+    dialog.escapeKeyTriggersCloseButton = true;
+    dialog.useNativeTitleBar = true;
+    dialog.resizable = false;
+    dialog.launchAsync();
+}
+
+void MainComponent::scanNAMModels() {
+    mScanningNAMModels = true;
+    const auto request = ++mNAMScanRequest;
+    for (const auto& editor : mProcessorEditors) {
+        editor->setNAMModels(mNAMModels, mScanningNAMModels);
+    }
+
+    const auto folders = mSettings.getValue(namFoldersSetting, GUITARFX_NAM_EXAMPLE_MODELS_DIR);
+    mNAMScanPool.addJob([folders, request, owner = juce::Component::SafePointer<MainComponent>(this)] {
+        juce::MessageManager::callAsync([models = findNAMModels(folders), request, owner]() mutable {
+            auto* component = owner.getComponent();
+            if (component == nullptr || request != component->mNAMScanRequest) {
+                return;
+            }
+            component->mNAMModels = std::move(models);
+            component->mScanningNAMModels = false;
+            for (const auto& editor : component->mProcessorEditors) {
+                editor->setNAMModels(component->mNAMModels, false);
+            }
+        });
+    });
 }
 
 void MainComponent::showAudioSettings() {

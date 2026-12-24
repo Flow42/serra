@@ -1,9 +1,19 @@
 #include "guitarfx/NAMProcessor.h"
 #include "NAM/dsp.h"
-#include "NAM/get_dsp.h"
 #include <algorithm>
-#include <iostream>
-#include <filesystem>
+
+namespace {
+void processModel(nam::DSP& model, float* buffer, int numSamples) {
+    // The device block can be larger than the buffer configured on the loader thread.
+    const int maxBlockSize = model.GetMaxBufferSize();
+    for (int offset = 0; offset < numSamples;) {
+        const int blockSize = std::min(maxBlockSize, numSamples - offset);
+        float* channels[] = {buffer + offset};
+        model.process(channels, channels, blockSize);
+        offset += blockSize;
+    }
+}
+}
 
 NAMProcessor::NAMProcessor(std::shared_ptr<AsyncAssetLoader> loader)
     : mLoader(loader) {
@@ -11,18 +21,8 @@ NAMProcessor::NAMProcessor(std::shared_ptr<AsyncAssetLoader> loader)
 }
 
 NAMProcessor::~NAMProcessor() {
-    if (mLoader) {
-        if (mCurrentModel) {
-            mLoader->decommissionModel(mCurrentModel.release());
-        }
-        if (mNewModel) {
-            mLoader->decommissionModel(mNewModel.release());
-        }
-        nam::DSP* pending = mPendingModel.exchange(nullptr);
-        if (pending != nullptr) {
-            mLoader->decommissionModel(pending);
-        }
-    }
+    // The engine has already stopped audio processing and joined the loader.
+    delete mPendingModel.exchange(nullptr);
 }
 
 void NAMProcessor::prepare(double sampleRate, int maxBlockSize) {
@@ -48,13 +48,18 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
     float targetBypass = mBypassed.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
 
     // Check for a new model loaded in the background
-    nam::DSP* pending = mPendingModel.exchange(nullptr);
+    auto* pending = mPendingModel.exchange(nullptr);
     if (pending != nullptr) {
-        if (mCurrentModel == nullptr) {
-            mCurrentModel = std::unique_ptr<nam::DSP>(pending);
+        mLoader->decommissionModel(mNewModel.release());
+        if (!pending->model) {
+            mLoader->decommissionModel(mCurrentModel.release());
+            mLoader->decommissionModel(pending);
+            mCrossfadeCounter = 0;
+        } else if (mCurrentModel == nullptr) {
+            mCurrentModel.reset(pending);
             mCrossfadeCounter = 0;
         } else {
-            mNewModel = std::unique_ptr<nam::DSP>(pending);
+            mNewModel.reset(pending);
             mCrossfadeCounter = mCrossfadeDurationSamples;
         }
     }
@@ -64,14 +69,8 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
         std::copy(in, in + numSamples, mCurrentModelBuffer.begin());
         std::copy(in, in + numSamples, mNewModelBuffer.begin());
 
-        // Process through both models. NAM expects float** channel pointer arrays.
-        float* currentInputChannels[1] = { mCurrentModelBuffer.data() };
-        float* currentOutputChannels[1] = { mCurrentModelBuffer.data() };
-        mCurrentModel->process(currentInputChannels, currentOutputChannels, numSamples);
-
-        float* newInputChannels[1] = { mNewModelBuffer.data() };
-        float* newOutputChannels[1] = { mNewModelBuffer.data() };
-        mNewModel->process(newInputChannels, newOutputChannels, numSamples);
+        processModel(*mCurrentModel->model, mCurrentModelBuffer.data(), numSamples);
+        processModel(*mNewModel->model, mNewModelBuffer.data(), numSamples);
 
         for (int i = 0; i < numSamples; ++i) {
             float fadeIn = static_cast<float>(mCrossfadeDurationSamples - mCrossfadeCounter) / static_cast<float>(mCrossfadeDurationSamples);
@@ -94,9 +93,7 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
         // Normal in-place processing
         std::copy(in, in + numSamples, out);
         
-        float* currentInputChannels[1] = { out };
-        float* currentOutputChannels[1] = { out };
-        mCurrentModel->process(currentInputChannels, currentOutputChannels, numSamples);
+        processModel(*mCurrentModel->model, out, numSamples);
 
         for (int i = 0; i < numSamples; ++i) {
             float wet = out[i];
@@ -106,7 +103,7 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
     } else {
         // Fallback bypass
         for (int i = 0; i < numSamples; ++i) {
-            float bp = mBypassSmoother.next(targetBypass);
+            mBypassSmoother.next(targetBypass);
             out[i] = in[i];
         }
     }
@@ -114,7 +111,7 @@ void NAMProcessor::process(const float* const* inputChannels, int numInputChanne
 
 void NAMProcessor::reset() {
     if (mCurrentModel) {
-        mCurrentModel->Reset(mSampleRate, mMaxBlockSize);
+        mCurrentModel->model->Reset(mSampleRate.load(), mMaxBlockSize);
     }
 }
 
@@ -138,24 +135,32 @@ int NAMProcessor::getNumParameters() const {
 }
 
 void NAMProcessor::setSetting(std::string_view key, std::string_view value) {
-    if (key == "model_path") {
-        mModelPath = std::string(value);
-        if (mModelPath.empty()) {
-            if (mCurrentModel) {
-                mLoader->decommissionModel(mCurrentModel.release());
-            }
+    if (key != "model_path") {
+        return;
+    }
+
+    const std::lock_guard lock(mModelRequestMutex);
+    const auto request = ++mModelRequest;
+    mModelPath = std::string(value);
+    if (mModelPath.empty()) {
+        delete mPendingModel.exchange(new NAMModelChange(nullptr));
+        mLoadStatus.store(LoadStatus::empty);
+        return;
+    }
+
+    mLoadStatus.store(LoadStatus::loading);
+    mLoader->requestModelLoad(mModelPath, mSampleRate.load(), [this, request](std::unique_ptr<nam::DSP> model) {
+        const std::lock_guard requestLock(mModelRequestMutex);
+        if (request != mModelRequest) {
             return;
         }
-        
-        // Trigger async load
-        mLoader->requestModelLoad(mModelPath, mSampleRate, [this](std::unique_ptr<nam::DSP> model) {
-            nam::DSP* expected = nullptr;
-            nam::DSP* loaded = model.release();
-            if (!mPendingModel.compare_exchange_strong(expected, loaded)) {
-                delete loaded;
-            }
-        });
-    }
+        if (model) {
+            delete mPendingModel.exchange(new NAMModelChange(std::move(model)));
+            mLoadStatus.store(LoadStatus::ready);
+        } else {
+            mLoadStatus.store(LoadStatus::failed);
+        }
+    });
 }
 
 std::string NAMProcessor::getSetting(std::string_view key) const {

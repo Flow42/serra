@@ -1,12 +1,14 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
-#include "guitarfx/Processor.h"
+#include "guitarfx/NAMProcessor.h"
+#include <algorithm>
 #include <memory>
 #include <vector>
 
 class ProcessorEditor : public juce::Component, public juce::Slider::Listener, public juce::Button::Listener {
 public:
-    ProcessorEditor(std::shared_ptr<Processor> processor, std::function<void()> onMoveUp, std::function<void()> onMoveDown)
+    ProcessorEditor(std::shared_ptr<Processor> processor, std::function<void()> onMoveUp,
+                    std::function<void()> onMoveDown, std::function<void()> onNAMFolders)
         : mProcessor(processor), mOnMoveUp(onMoveUp), mOnMoveDown(onMoveDown) {
         
         // Bypass Toggle Button
@@ -29,18 +31,34 @@ public:
         mNameLabel.setFont(juce::Font(14.0f, juce::Font::bold));
         addAndMakeVisible(mNameLabel);
 
-        // File browser setup for Cabinet and NAM
         std::string identifier = mProcessor->getIdentifier();
-        mIsNam = (identifier == "nam");
         mIsCab = (identifier == "cabinet");
+        mNAM = std::dynamic_pointer_cast<NAMProcessor>(mProcessor);
 
-        if (mIsNam || mIsCab) {
-            mFileButton.setButtonText(mIsNam ? "Load NAM..." : "Load IR...");
+        if (mNAM) {
+            mNAMSelector.setName("NAM model");
+            mNAMSelector.onChange = [this] {
+                const int index = mNAMSelector.getSelectedItemIndex();
+                if (index >= 0 && static_cast<size_t>(index) < mNAMModels.size()) {
+                    mNAMStatus.setText("Loading model...", juce::dontSendNotification);
+                    mNAM->setSetting("model_path", mNAMModels[static_cast<size_t>(index)].getFullPathName().toStdString());
+                    refreshNAMLoadStatus();
+                }
+            };
+            mNAMFolders.setButtonText("Folders...");
+            mNAMFolders.onClick = std::move(onNAMFolders);
+            addAndMakeVisible(mNAMSelector);
+            addAndMakeVisible(mNAMFolders);
+            addAndMakeVisible(mNAMStatus);
+        }
+
+        if (mIsCab) {
+            mFileButton.setButtonText("Load IR...");
             mFileButton.addListener(this);
             addAndMakeVisible(mFileButton);
 
             mFileNameLabel.setFont(juce::Font(11.0f, juce::Font::italic));
-            std::string currentPath = mProcessor->getSetting(mIsNam ? "model_path" : "ir_path");
+            std::string currentPath = mProcessor->getSetting("ir_path");
             if (!currentPath.empty()) {
                 mFileNameLabel.setText(juce::File(currentPath).getFileName(), juce::dontSendNotification);
             } else {
@@ -94,15 +112,71 @@ public:
         mBypassButton.removeListener(this);
         mUpButton.removeListener(this);
         mDownButton.removeListener(this);
-        if (mIsNam || mIsCab) {
+        if (mIsCab) {
             mFileButton.removeListener(this);
         }
     }
 
+    void setNAMModels(const std::vector<juce::File>& models, bool scanning) {
+        if (!mNAM) {
+            return;
+        }
+
+        mNAMModels = models;
+        mNAMSelector.clear(juce::dontSendNotification);
+        mNAMSelector.setEnabled(!models.empty());
+        mNAMSelector.setTextWhenNothingSelected(scanning && models.empty() ? "Scanning folders..."
+            : models.empty() ? "No NAM models found" : "Choose a NAM model");
+
+        for (size_t i = 0; i < models.size(); ++i) {
+            const auto& file = models[i];
+            const auto name = file.getFileName();
+            const bool duplicate = (i > 0 && name.equalsIgnoreCase(models[i - 1].getFileName()))
+                || (i + 1 < models.size() && name.equalsIgnoreCase(models[i + 1].getFileName()));
+            mNAMSelector.addItem(duplicate ? name + " (" + file.getParentDirectory().getFullPathName() + ")" : name,
+                                 static_cast<int>(i + 1));
+        }
+
+        const auto path = mNAM->getSetting("model_path");
+        if (!path.empty() && mNAM->getLoadStatus() != NAMProcessor::LoadStatus::failed) {
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
+            const auto it = std::find(models.begin(), models.end(), file);
+            if (it != models.end()) {
+                mNAMSelector.setSelectedItemIndex(static_cast<int>(it - models.begin()), juce::dontSendNotification);
+            } else {
+                mNAMSelector.setText(file.getFileName() + " (outside folders)", juce::dontSendNotification);
+            }
+        }
+        refreshNAMLoadStatus();
+    }
+
+    void refreshNAMLoadStatus() {
+        if (!mNAM) {
+            return;
+        }
+        juce::String message;
+        switch (mNAM->getLoadStatus()) {
+            case NAMProcessor::LoadStatus::loading:
+                message = "Loading model...";
+                break;
+            case NAMProcessor::LoadStatus::failed:
+                message = "Could not load "
+                    + juce::File::getCurrentWorkingDirectory().getChildFile(mNAM->getSetting("model_path")).getFileName();
+                if (message != mNAMStatus.getText()) {
+                    mNAMSelector.setSelectedId(0, juce::dontSendNotification);
+                }
+                break;
+            case NAMProcessor::LoadStatus::ready:
+            case NAMProcessor::LoadStatus::empty:
+                break;
+        }
+        mNAMStatus.setText(message, juce::dontSendNotification);
+    }
+
     void refreshSettingsDisplay() {
         // Refresh filename if loaded from preset
-        if (mIsNam || mIsCab) {
-            std::string currentPath = mProcessor->getSetting(mIsNam ? "model_path" : "ir_path");
+        if (mIsCab) {
+            std::string currentPath = mProcessor->getSetting("ir_path");
             if (!currentPath.empty()) {
                 mFileNameLabel.setText(juce::File(currentPath).getFileName(), juce::dontSendNotification);
             } else {
@@ -142,8 +216,15 @@ public:
         topBar.removeFromRight(8);
         mBypassButton.setBounds(topBar.removeFromRight(70));
 
-        // Layout file load bar if applicable
-        if (mIsNam || mIsCab) {
+        if (mNAM) {
+            auto modelBar = bounds.removeFromTop(34).reduced(8, 3);
+            mNAMFolders.setBounds(modelBar.removeFromRight(86));
+            modelBar.removeFromRight(8);
+            mNAMSelector.setBounds(modelBar);
+            mNAMStatus.setBounds(bounds.removeFromTop(22).reduced(8, 0));
+        }
+
+        if (mIsCab) {
             auto fileBar = bounds.removeFromTop(30).reduced(8, 2);
             mFileButton.setBounds(fileBar.removeFromLeft(100));
             fileBar.removeFromLeft(8);
@@ -184,15 +265,15 @@ public:
             if (mOnMoveDown) mOnMoveDown();
         } else if (button == &mFileButton) {
             mFileChooser = std::make_unique<juce::FileChooser>(
-                mIsNam ? "Select NAM Model File..." : "Select Cabinet IR WAV File...",
+                "Select Cabinet IR WAV File...",
                 juce::File(),
-                mIsNam ? "*.nam" : "*.wav"
+                "*.wav"
             );
             mFileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                 [this](const juce::FileChooser& chooser) {
                     auto file = chooser.getResult();
                     if (file.existsAsFile()) {
-                        mProcessor->setSetting(mIsNam ? "model_path" : "ir_path", file.getFullPathName().toStdString());
+                        mProcessor->setSetting("ir_path", file.getFullPathName().toStdString());
                         mFileNameLabel.setText(file.getFileName(), juce::dontSendNotification);
                     }
                 });
@@ -206,7 +287,10 @@ private:
         
         for (auto& s : mSliders) s->setAlpha(alpha);
         for (auto& l : mSliderLabels) l->setAlpha(alpha);
-        if (mIsNam || mIsCab) {
+        if (mNAM) {
+            mNAMSelector.setAlpha(alpha);
+        }
+        if (mIsCab) {
             mFileButton.setAlpha(alpha);
             mFileNameLabel.setAlpha(alpha);
         }
@@ -222,8 +306,12 @@ private:
     juce::TextButton mDownButton;
     juce::Label mNameLabel;
 
-    // File loading UI (if applicable)
-    bool mIsNam = false;
+    std::shared_ptr<NAMProcessor> mNAM;
+    std::vector<juce::File> mNAMModels;
+    juce::ComboBox mNAMSelector;
+    juce::TextButton mNAMFolders;
+    juce::Label mNAMStatus;
+
     bool mIsCab = false;
     juce::TextButton mFileButton;
     juce::Label mFileNameLabel;

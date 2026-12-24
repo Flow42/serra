@@ -5,6 +5,12 @@
 #include <chrono>
 #include <filesystem>
 
+NAMModelChange::NAMModelChange(std::unique_ptr<nam::DSP> newModel)
+    : model(std::move(newModel)) {
+}
+
+NAMModelChange::~NAMModelChange() = default;
+
 AsyncAssetLoader::AsyncAssetLoader() {
 }
 
@@ -49,7 +55,7 @@ void AsyncAssetLoader::requestIRLoad(const std::string& filepath, double sampleR
     mCV.notify_all();
 }
 
-void AsyncAssetLoader::decommissionModel(nam::DSP* model) {
+void AsyncAssetLoader::decommissionModel(NAMModelChange* model) {
     if (model != nullptr) {
         mModelTrash.push(model);
     }
@@ -92,36 +98,44 @@ void AsyncAssetLoader::run() {
         }
 
         // Clean trash on background thread
-        cleanTrash<nam::DSP>(mModelTrash);
+        cleanTrash<NAMModelChange>(mModelTrash);
         cleanTrash<std::vector<float>>(mIRTrash);
 
-        if (hasRequest) {
-            try {
-                if (req.type == LoadRequest::Type::NAM_Model) {
-                    // Load the model from filesystem path
-                    auto model = nam::get_dsp(std::filesystem::path(req.filepath));
-                    if (model != nullptr) {
-                        // Pre-warm/Reset the model to prepare it for processing
-                        model->Reset(req.sampleRate, 512);
-                        
-                        // Warm with a small block of silence
-                        std::vector<float> warmInput(512, 0.0f);
-                        std::vector<float> warmOutput(512, 0.0f);
-                        float* inputPtrs[1] = { warmInput.data() };
-                        float* outputPtrs[1] = { warmOutput.data() };
-                        model->process(inputPtrs, outputPtrs, 512);
+        if (!hasRequest) {
+            continue;
+        }
 
-                        if (req.modelCallback) {
-                            req.modelCallback(std::move(model));
-                        }
-                    }
-                } else if (req.type == LoadRequest::Type::Cabinet_IR) {
-                    auto ir = WavReader::loadAndResample(req.filepath, req.sampleRate);
-                    if (!ir.empty()) {
-                        if (req.irCallback) {
-                            req.irCallback(std::move(ir));
-                        }
-                    }
+        if (req.type == LoadRequest::Type::NAM_Model) {
+            std::unique_ptr<nam::DSP> model;
+            try {
+                model = nam::get_dsp(std::filesystem::path(req.filepath));
+                if (model && model->NumInputChannels() == 1 && model->NumOutputChannels() == 1) {
+                    model->Reset(req.sampleRate, 512);
+
+                    // Warm with a small block of silence.
+                    std::vector<float> warmInput(512, 0.0f);
+                    std::vector<float> warmOutput(512, 0.0f);
+                    float* inputPtrs[1] = { warmInput.data() };
+                    float* outputPtrs[1] = { warmOutput.data() };
+                    model->process(inputPtrs, outputPtrs, 512);
+                } else {
+                    model.reset();
+                }
+            } catch (...) {
+                model.reset();
+            }
+            try {
+                if (req.modelCallback) {
+                    req.modelCallback(std::move(model));
+                }
+            } catch (...) {
+                // A failed consumer must not stop the loader.
+            }
+        } else {
+            try {
+                auto ir = WavReader::loadAndResample(req.filepath, req.sampleRate);
+                if (!ir.empty() && req.irCallback) {
+                    req.irCallback(std::move(ir));
                 }
             } catch (...) {
                 // Ignore load failures (e.g. invalid file format)
@@ -129,6 +143,6 @@ void AsyncAssetLoader::run() {
         }
     }
 
-    cleanTrash<nam::DSP>(mModelTrash);
+    cleanTrash<NAMModelChange>(mModelTrash);
     cleanTrash<std::vector<float>>(mIRTrash);
 }

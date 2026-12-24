@@ -1,4 +1,5 @@
 #pragma once
+#include <juce_data_structures/juce_data_structures.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "AudioEngine.h"
 #include "LevelMeter.h"
@@ -19,6 +20,8 @@ public:
 private:
     void rebuildChainUI();
     void showAudioSettings();
+    void showNAMFolders();
+    void scanNAMModels();
     void loadPreset();
     void savePreset();
 
@@ -47,6 +50,12 @@ private:
     juce::Label mXRunLabel;
 
     std::unique_ptr<juce::FileChooser> mFileChooser;
+
+    juce::PropertiesFile mSettings;
+    std::vector<juce::File> mNAMModels;
+    bool mScanningNAMModels = false;
+    size_t mNAMScanRequest = 0;
+    juce::ThreadPool mNAMScanPool{1};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

@@ -31,7 +31,7 @@ graph TD
 ```
 
 1. **`guitarfx-core` (DSP Engine)**: Real-time safe signal processors. Disables denormals using SSE control registers, utilizes linear/exponential parameter smoothing to avoid clicks, and encapsulates the effect chain.
-2. **`guitarfx-app` (Desktop App)**: GUI standalone client built using JUCE 8, featuring backend configuration (JACK/ALSA), real-time peak/RMS VU meters, dynamic chain reordering via Up/Down buttons, file loaders for NAM models and Cabinet IRs, and preset import/export.
+2. **`guitarfx-app` (Desktop App)**: GUI standalone client built using JUCE 8, featuring backend configuration (JACK/ALSA), real-time peak/RMS VU meters, dynamic chain reordering via Up/Down buttons, a NAM model selector, a Cabinet IR file picker, and preset import/export.
 3. **`guitarfx-tests` (Unit Test Suite)**: Automated verification of parameter smoothing, bypass transitions, preset serialization, silence propagation, NaN/Inf robustness, and determinism.
 4. **`guitarfx-benchmark` (Headless Benchmark)**: Measures processing duration against low-latency block deadlines to audit real-time CPU consumption.
 
@@ -79,3 +79,8 @@ cmake --build build --parallel 8
 ```bash
 ./build/guitarfx-app_artefacts/Release/GuitarFX
 ```
+
+In the **Neural Amp Modeler** card, choose a `.nam` model from the dropdown. The app searches
+the Neural Amp Modeler dependency's examples directory by default and loads models when selected.
+Use **Folders…** to edit the search directories. Enter one absolute path per line and
+click **Save and rescan**. GuitarFX remembers these directories and includes their subfolders.

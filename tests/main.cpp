@@ -1,5 +1,6 @@
 #include "guitarfx/DSPEngine.h"
 #include "guitarfx/InputGainProcessor.h"
+#include "guitarfx/NAMProcessor.h"
 #include "guitarfx/NoiseGateProcessor.h"
 #include "guitarfx/EQProcessor.h"
 #include "guitarfx/OutputProcessor.h"
@@ -10,6 +11,9 @@
 #include <limits>
 #include <string>
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <thread>
 
 #define ASSERT_TRUE(condition) \
     if (!(condition)) { \
@@ -211,6 +215,102 @@ bool testNaNInfRobustness() {
     return true;
 }
 
+bool testNAMModelLoading() {
+    const std::filesystem::path modelDir = GUITARFX_NAM_EXAMPLE_MODELS_DIR;
+    constexpr int blockSize = 1024;
+    constexpr float inputLevel = 0.125f;
+    const std::vector<float> input(blockSize, inputLevel);
+    std::vector<float> output(blockSize);
+    const float* in = input.data();
+    float* out = output.data();
+
+    for (const char* modelName : {"lstm.nam", "wavenet.nam"}) {
+        DSPEngine engine;
+        engine.prepare(48000.0, blockSize);
+        auto nam = engine.getProcessor("nam");
+        ASSERT_TRUE(nam != nullptr);
+        nam->setSetting("model_path", (modelDir / modelName).string());
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        bool modelActive = false;
+        do {
+            engine.process(&in, 1, &out, 1, blockSize);
+            ASSERT_TRUE(std::all_of(output.begin(), output.end(), [](float sample) {
+                return std::isfinite(sample);
+            }));
+            modelActive = std::any_of(output.begin(), output.end(), [](float sample) {
+                return std::abs(sample - inputLevel) > 1e-4f;
+            });
+            if (modelActive) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        } while (std::chrono::steady_clock::now() < deadline);
+        if (!modelActive) {
+            std::cerr << "NAM model did not become active for " << modelName << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+bool testNAMModelSelection() {
+    const std::filesystem::path modelDir = GUITARFX_NAM_EXAMPLE_MODELS_DIR;
+    constexpr int blockSize = 128;
+    DSPEngine engine;
+    engine.prepare(48000.0, blockSize);
+    auto modeler = std::dynamic_pointer_cast<NAMProcessor>(engine.getProcessor("nam"));
+    ASSERT_TRUE(modeler != nullptr);
+
+    const auto waitForModel = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        auto status = modeler->getLoadStatus();
+        while (status == NAMProcessor::LoadStatus::loading && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            status = modeler->getLoadStatus();
+        }
+        return status;
+    };
+    const auto select = [&](const std::string& path) {
+        modeler->setSetting("model_path", path);
+        return waitForModel();
+    };
+
+    const std::vector<float> input(blockSize, 0.125f);
+    std::vector<float> output(blockSize);
+    const float* in = input.data();
+    float* out = output.data();
+    const auto lstm = (modelDir / "lstm.nam").string();
+    ASSERT_TRUE(select(lstm) == NAMProcessor::LoadStatus::ready);
+    engine.process(&in, 1, &out, 1, blockSize);
+    const auto expected = output;
+    ASSERT_TRUE(expected != input);
+    const auto preset = PresetManager::savePreset(engine);
+
+    ASSERT_TRUE(select("") == NAMProcessor::LoadStatus::empty);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(output == input);
+
+    // Both results arrive before the first audio block consumes either model.
+    ASSERT_TRUE(select((modelDir / "wavenet.nam").string()) == NAMProcessor::LoadStatus::ready);
+    ASSERT_TRUE(select(lstm) == NAMProcessor::LoadStatus::ready);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(output == expected);
+
+    ASSERT_TRUE(select((modelDir / "missing.nam").string()) == NAMProcessor::LoadStatus::failed);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(output != input);
+
+    ASSERT_TRUE(select("") == NAMProcessor::LoadStatus::empty);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(PresetManager::loadPreset(engine, preset));
+    ASSERT_TRUE(modeler->getSetting("model_path") == lstm);
+    ASSERT_TRUE(waitForModel() == NAMProcessor::LoadStatus::ready);
+    engine.process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(output == expected);
+    return true;
+}
+
 int main() {
     std::cout << "[==========] Running unit and offline tests...\n";
     bool failed = false;
@@ -230,6 +330,8 @@ int main() {
     RUN_TEST(testSilenceOffline);
     RUN_TEST(testImpulseDeterministic);
     RUN_TEST(testNaNInfRobustness);
+    RUN_TEST(testNAMModelLoading);
+    RUN_TEST(testNAMModelSelection);
 
     if (failed) {
         std::cerr << "[==========] Some tests FAILED!\n";

@@ -38,7 +38,9 @@ set(GUITARFX_WARNINGS
 )
 
 # Fetch Dependencies
+include(FetchContent)
 add_subdirectory(thirdparty)
+FetchContent_GetProperties(nam_core SOURCE_DIR NAM_CORE_SOURCE_DIR)
 
 # ---------------------------------------------------------------------------
 # Target: guitarfx-core (DSP Engine)
@@ -58,7 +60,8 @@ add_library(guitarfx-core STATIC
 # Public headers live in include/guitarfx and are consumed as <guitarfx/...>
 target_include_directories(guitarfx-core PUBLIC include)
 target_link_libraries(guitarfx-core PUBLIC
-    NamCore
+    # NAM architecture parsers register themselves during static initialization.
+    "$<LINK_LIBRARY:WHOLE_ARCHIVE,NamCore>"
     nlohmann_json::nlohmann_json
 )
 target_compile_options(guitarfx-core PRIVATE ${GUITARFX_WARNINGS} ${SANITIZER_FLAGS})
@@ -81,6 +84,9 @@ target_sources(guitarfx-app PRIVATE
     src/app/MainComponent.cpp
 )
 target_include_directories(guitarfx-app PRIVATE src/app)
+set_property(SOURCE src/app/MainComponent.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    GUITARFX_NAM_EXAMPLE_MODELS_DIR="${NAM_CORE_SOURCE_DIR}/example_models"
+)
 
 # Configure JUCE 8 modules we use
 target_link_libraries(guitarfx-app PRIVATE
@@ -113,6 +119,9 @@ target_link_options(guitarfx-app PRIVATE ${SANITIZER_FLAGS})
 # ---------------------------------------------------------------------------
 add_executable(guitarfx-tests tests/main.cpp)
 target_link_libraries(guitarfx-tests PRIVATE guitarfx-core)
+target_compile_definitions(guitarfx-tests PRIVATE
+    GUITARFX_NAM_EXAMPLE_MODELS_DIR="${NAM_CORE_SOURCE_DIR}/example_models"
+)
 target_compile_options(guitarfx-tests PRIVATE ${GUITARFX_WARNINGS} ${SANITIZER_FLAGS})
 target_link_options(guitarfx-tests PRIVATE ${SANITIZER_FLAGS})
 

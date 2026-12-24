@@ -13,6 +13,12 @@ namespace nam {
     class DSP;
 }
 
+struct NAMModelChange {
+    explicit NAMModelChange(std::unique_ptr<nam::DSP> newModel);
+    ~NAMModelChange();
+    std::unique_ptr<nam::DSP> model;
+};
+
 // A real-time safe lock-free Single-Producer Single-Consumer queue for pointers
 class LockFreePointerQueue {
 public:
@@ -59,7 +65,7 @@ public:
     void start();
     void stop();
 
-    // Request asynchronous load of a NAM model.
+    // Request asynchronous load of a NAM model. The callback receives null on failure.
     void requestModelLoad(const std::string& filepath, double sampleRate,
                           std::function<void(std::unique_ptr<nam::DSP>)> callback);
 
@@ -68,7 +74,7 @@ public:
                        std::function<void(std::vector<float>)> callback);
 
     // Queue pointers for deletion on the background thread (real-time safe).
-    void decommissionModel(nam::DSP* model);
+    void decommissionModel(NAMModelChange* model);
     void decommissionIRCoefficients(std::vector<float>* ir);
 
 private:

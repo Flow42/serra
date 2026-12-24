@@ -3,16 +3,16 @@
 #include "guitarfx/ParameterSmoother.h"
 #include "guitarfx/AsyncAssetLoader.h"
 #include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 #include <string>
 
-namespace nam {
-    class DSP;
-}
-
 class NAMProcessor : public Processor {
 public:
+    enum class LoadStatus { empty, loading, ready, failed };
+
     NAMProcessor(std::shared_ptr<AsyncAssetLoader> loader);
     ~NAMProcessor() override;
 
@@ -29,6 +29,7 @@ public:
 
     void setSetting(std::string_view key, std::string_view value) override;
     std::string getSetting(std::string_view key) const override;
+    LoadStatus getLoadStatus() const { return mLoadStatus.load(); }
 
     bool isBypassed() const override { return mBypassed; }
     void setBypass(bool bypassed) override { mBypassed = bypassed; }
@@ -40,11 +41,14 @@ private:
     std::shared_ptr<AsyncAssetLoader> mLoader;
     std::atomic<bool> mBypassed{false};
 
-    std::unique_ptr<nam::DSP> mCurrentModel;
-    std::unique_ptr<nam::DSP> mNewModel;
-    std::atomic<nam::DSP*> mPendingModel{nullptr};
+    std::unique_ptr<NAMModelChange> mCurrentModel;
+    std::unique_ptr<NAMModelChange> mNewModel;
+    std::atomic<NAMModelChange*> mPendingModel{nullptr};
 
     std::string mModelPath;
+    std::mutex mModelRequestMutex;
+    std::uint64_t mModelRequest = 0;
+    std::atomic<LoadStatus> mLoadStatus{LoadStatus::empty};
 
     int mCrossfadeDurationSamples = 512;
     int mCrossfadeCounter = 0;
@@ -52,7 +56,7 @@ private:
     std::vector<float> mCurrentModelBuffer;
     std::vector<float> mNewModelBuffer;
 
-    double mSampleRate = 48000.0;
+    std::atomic<double> mSampleRate{48000.0};
     int mMaxBlockSize = 512;
 
     ParameterSmoother mBypassSmoother;
