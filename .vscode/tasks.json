@@ -1,0 +1,51 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Configure Debug",
+            "type": "process",
+            "command": "cmake",
+            "args": ["-S", ".", "-B", "build/Debug", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Build Debug",
+            "type": "process",
+            "dependsOn": "Configure Debug",
+            "command": "cmake",
+            "args": ["--build", "build/Debug", "--target", "guitarfx-app"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Run Debug",
+            "type": "process",
+            "dependsOn": "Build Debug",
+            "command": "${workspaceFolder}/build/Debug/guitarfx-app_artefacts/Debug/GuitarFX",
+            "problemMatcher": []
+        },
+        {
+            "label": "Configure Release",
+            "type": "process",
+            "command": "cmake",
+            "args": ["-S", ".", "-B", "build/Release", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Build Release",
+            "type": "process",
+            "dependsOn": "Configure Release",
+            "command": "cmake",
+            "args": ["--build", "build/Release", "--target", "guitarfx-app"],
+            "group": "build",
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Run Release",
+            "type": "process",
+            "dependsOn": "Build Release",
+            "command": "${workspaceFolder}/build/Release/guitarfx-app_artefacts/Release/GuitarFX",
+            "problemMatcher": []
+        }
+    ]
+}
