@@ -1,5 +1,6 @@
 #include "guitarfx/DSPEngine.h"
 #include "guitarfx/InputGainProcessor.h"
+#include "guitarfx/SineInput.h"
 #include "guitarfx/NAMProcessor.h"
 #include "guitarfx/NoiseGateProcessor.h"
 #include "guitarfx/EQProcessor.h"
@@ -26,6 +27,56 @@
         std::cerr << "Assertion failed: " << #val1 << " (" << (val1) << ") == " << #val2 << " (" << (val2) << ") at " << __FILE__ << ":" << __LINE__ << "\n"; \
         return false; \
     }
+
+bool testSineInput() {
+    SineInput source;
+    for (const int rate : {44100, 48000}) {
+        source.prepare(rate);
+        std::vector<float> samples(static_cast<size_t>(rate), 1.0f);
+        ASSERT_TRUE(!source.render(samples.data(), 128));
+        ASSERT_TRUE(samples.front() == 1.0f);
+
+        source.setMode(SineInput::Mode::idle);
+        ASSERT_TRUE(source.render(samples.data(), 128));
+        ASSERT_TRUE(samples[127] == 0.0f);
+
+        const int length = rate * 3 / 10;
+        const auto render = [&] {
+            for (int i = 0; i < rate; i += 127)
+                source.render(samples.data() + i, std::min(127, rate - i));
+        };
+        const auto crossings = [&](int start) {
+            const auto* note = samples.data() + start;
+            int count = 0;
+            for (int i = 1; i < length; ++i)
+                if (note[i - 1] <= 0.0f && note[i] > 0.0f) ++count;
+            return count;
+        };
+        source.setPitch(9, 4);
+        source.setMode(SineInput::Mode::once);
+        render();
+        ASSERT_TRUE(crossings(0) == 132);
+        ASSERT_TRUE(std::all_of(samples.begin() + length, samples.end(), [](float x) { return x == 0.0f; }));
+
+        source.setPitch(0, 4);
+        source.setMode(SineInput::Mode::pulse);
+        render();
+        ASSERT_TRUE(std::abs(crossings(0) - 78) <= 1);
+        ASSERT_TRUE(std::all_of(samples.begin() + length, samples.begin() + 2 * length,
+                                [](float x) { return x == 0.0f; }));
+        ASSERT_TRUE(std::abs(crossings(2 * length) - 78) <= 1);
+        source.setPitch(0, 5);
+        render();
+        ASSERT_TRUE(std::abs(crossings(rate / 5) - 157) <= 1);
+        source.setMode(SineInput::Mode::idle);
+        render();
+        const int fade = static_cast<int>(std::ceil(0.005 * rate));
+        ASSERT_TRUE(std::all_of(samples.begin() + fade, samples.end(), [](float x) { return x == 0.0f; }));
+        source.setMode(SineInput::Mode::device);
+        ASSERT_TRUE(!source.render(samples.data(), 128));
+    }
+    return true;
+}
 
 bool testParameterSmoothing() {
     InputGainProcessor proc;
@@ -357,6 +408,7 @@ int main() {
             failed = true; \
         }
 
+    RUN_TEST(testSineInput);
     RUN_TEST(testParameterSmoothing);
     RUN_TEST(testBypassClickFree);
     RUN_TEST(testPresetRoundTrip);

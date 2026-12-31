@@ -293,7 +293,8 @@ void PatchCanvas::sync() {
                 [this, id] { resetWidget(id); }
             };
             auto* devices = widget.isEndpoint() ? &mAudio.getDeviceManager() : nullptr;
-            editor = std::make_unique<ProcessorEditor>(mProcessors.at(id), devices, widget.type == "input", std::move(actions));
+            auto* sine = widget.type == "input" ? &mAudio.getSineInput() : nullptr;
+            editor = std::make_unique<ProcessorEditor>(mProcessors.at(id), devices, sine, std::move(actions));
             editor->setName(widget.name());
             editor->setComponentID("widget-" + juce::String(id));
             editor->addMouseListener(this, true);

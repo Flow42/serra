@@ -1,5 +1,4 @@
 #include "AudioEngine.h"
-#include "guitarfx/InputGainProcessor.h"
 #include "guitarfx/OutputProcessor.h"
 #include <cmath>
 #include <algorithm>
@@ -26,6 +25,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
         mCurrentSampleRate = device->getCurrentSampleRate();
         mCurrentBlockSize = device->getCurrentBufferSizeSamples();
 
+        mSineInput.prepare(mCurrentSampleRate);
         mDspEngine.prepare(mCurrentSampleRate, mCurrentBlockSize);
     }
 }
@@ -44,11 +44,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
         return;
     }
 
-    // Determine the input source (fallback to silent zero buffer if no inputs available)
-    const float* in = nullptr;
-    if (numInputChannels > 0 && inputChannelData[0] != nullptr) {
-        in = inputChannelData[0];
-    }
+    // The DSP engine copies its mono input before writing either output.
+    const float* in = numInputChannels > 0 ? inputChannelData[0] : nullptr;
+    if (mSineInput.render(outputChannelData[0], numSamples)) in = outputChannelData[0];
 
     // Track input levels for the UI
     float peak = 0.0f;

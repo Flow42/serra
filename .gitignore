@@ -46,7 +46,8 @@ JuceLibraryCode/
 *.pdb
 
 # ---- IDE / editor ----
-.vscode/
+.vscode/*
+!.vscode/tasks.json
 .vs/
 .idea/
 *.xcodeproj/

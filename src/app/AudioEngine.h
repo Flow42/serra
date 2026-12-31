@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "guitarfx/DSPEngine.h"
+#include "guitarfx/SineInput.h"
 
 class AudioEngine : public juce::AudioIODeviceCallback {
 public:
@@ -20,6 +21,7 @@ public:
     // Helpers to manage device types (JACK, ALSA, etc.)
     juce::AudioDeviceManager& getDeviceManager() { return mDeviceManager; }
     DSPEngine& getDSPEngine() { return mDspEngine; }
+    SineInput& getSineInput() { return mSineInput; }
 
     double getCurrentSampleRate() const { return mCurrentSampleRate; }
     int getCurrentBlockSize() const { return mCurrentBlockSize; }
@@ -36,6 +38,7 @@ public:
 private:
     juce::AudioDeviceManager mDeviceManager;
     DSPEngine mDspEngine;
+    SineInput mSineInput;
 
     double mCurrentSampleRate = 48000.0;
     int mCurrentBlockSize = 512;

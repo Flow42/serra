@@ -41,11 +41,11 @@ public:
         std::function<void()> reset;
     };
 
-    ProcessorEditor(std::shared_ptr<Processor> processor, juce::AudioDeviceManager* devices, bool input, Actions actions)
+    ProcessorEditor(std::shared_ptr<Processor> processor, juce::AudioDeviceManager* devices, SineInput* sine, Actions actions)
         : mProcessor(std::move(processor)), mActions(std::move(actions)),
           mNAM(std::dynamic_pointer_cast<NAMProcessor>(mProcessor)) {
         if (devices) {
-            mRouting = std::make_unique<AudioEndpointSelector>(*devices, input);
+            mRouting = std::make_unique<AudioEndpointSelector>(*devices, sine);
             addAndMakeVisible(*mRouting);
         }
         mBypass.setButtonText("Bypass");
@@ -248,7 +248,7 @@ public:
         }
         if (mRouting && mHorizontal) {
             auto routing = body.removeFromLeft(std::min(324, body.getWidth() * 40 / 100));
-            mRouting->setBounds(routing.withSizeKeepingCentre(routing.getWidth(), mRouting->preferredHeight()));
+            mRouting->setBounds(routing.withSizeKeepingCentre(routing.getWidth(), mRouting->preferredHeight(true)));
             body.removeFromLeft(12);
             mMeterBounds = body.removeFromRight(body.getWidth() * 42 / 100).reduced(12, 12);
             if (!mSliders.empty()) {
@@ -259,7 +259,7 @@ public:
             return;
         }
         if (mRouting) {
-            mRouting->setBounds(body.removeFromTop(mRouting->preferredHeight()));
+            mRouting->setBounds(body.removeFromTop(mRouting->preferredHeight(false)));
             body.removeFromTop(5);
             auto controls = body.removeFromTop(34);
             if (!mSliders.empty()) {
