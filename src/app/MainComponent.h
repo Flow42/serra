@@ -15,6 +15,15 @@ public:
 private:
     void timerCallback() override;
     void updateToolbar();
+    void togglePanel(size_t index);
+    struct PanelState {
+        bool collapsed = false;
+        float openness = 1.0f;
+        float from = 1.0f;
+        std::optional<FoldAnimation> animation;
+        DisclosureButton toggle;
+    };
+    std::array<PanelState, 2> mPanels;
     void showSettings();
     void showInterfaceSettings();
     void showAudioSettings();

@@ -45,7 +45,7 @@ void PatchCanvas::updateAnimation() {
         stopTimer();
         return;
     }
-    if ((mGesture.moved || mGridOpacity > 0.0f) && !isTimerRunning()) startTimerHz(60);
+    if ((mGesture.moved || mGridOpacity > 0.0f || !mFolds.empty()) && !isTimerRunning()) startTimerHz(60);
 }
 
 void PatchCanvas::timerCallback() {
@@ -55,7 +55,8 @@ void PatchCanvas::timerCallback() {
     mPhase += 2.8f * mSettings.animationSpeed;
     if (mPhase > 100000.0f) mPhase = 0.0f;
     repaint();
-    if (!mGesture.moved && mGridOpacity == 0.0f) stopTimer();
+    if (!mFolds.empty()) updateLayout();
+    if (!mGesture.moved && mGridOpacity == 0.0f && mFolds.empty()) stopTimer();
 }
 
 void PatchCanvas::drawGrid(juce::Graphics& g) {
@@ -110,7 +111,7 @@ void PatchCanvas::drawCable(juce::Graphics& g, FloatPoint start, FloatPoint end,
     const auto colour = mSettings.highlight;
     g.setColour(colour.withAlpha(highlighted ? 0.18f : 0.10f));
     g.strokePath(wire, juce::PathStrokeType(highlighted ? 9.0f : 6.0f, juce::PathStrokeType::curved));
-    g.setColour(colour.withAlpha(highlighted ? 0.95f : 0.52f));
+    g.setColour(colour.withAlpha(highlighted ? 0.95f : mSettings.light ? 0.78f : 0.52f));
     g.strokePath(wire, juce::PathStrokeType(highlighted ? 2.5f : 1.55f, juce::PathStrokeType::curved));
 
     const auto distance = wire.getLength();
@@ -148,7 +149,7 @@ void PatchCanvas::drawWave(juce::Graphics& g, FloatRect bounds, float radius) co
         const juce::Line<float> line{from, to};
         g.setColour(mSettings.highlight.withAlpha(0.22f * alpha));
         g.drawLine(line, 8.0f);
-        g.setColour(juce::Colours::white.interpolatedWith(mSettings.highlight, 0.36f).withAlpha(0.95f * alpha));
+        g.setColour(mSettings.colour(0xffffffff, 0xff142f40).interpolatedWith(mSettings.highlight, 0.36f).withAlpha(0.95f * alpha));
         g.drawLine(line, 2.1f);
     }
 }
@@ -156,7 +157,8 @@ void PatchCanvas::drawWave(juce::Graphics& g, FloatRect bounds, float radius) co
 void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds) {
     if (!g.clipRegionIntersects(bounds.expanded(14))) return;
     const auto* group = mDocument.parent(widget.id);
-    const bool compact = group && group->size == GroupSize::medium;
+    const auto parentFold = group ? mFolds.find(group->id) : mFolds.end();
+    const bool compact = group && (parentFold != mFolds.end() ? parentFold->second.content : group->size) == GroupSize::medium;
     const bool selected = mSelected.contains(widget.id);
     const bool active = mGesture.moved && mGesture.id == widget.id;
     const bool dragging = mGesture.moved && (mGesture.kind == Drag::move || mGesture.kind == Drag::member);
@@ -167,15 +169,15 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
     if (selected) {
         juce::Path outline;
         outline.addRoundedRectangle(body, radius);
-        juce::DropShadow(juce::Colours::black.withAlpha(0.62f), 12, {0, 5}).drawForPath(g, outline);
+        juce::DropShadow(juce::Colours::black.withAlpha(mSettings.light ? 0.22f : 0.62f), 12, {0, 5}).drawForPath(g, outline);
     }
     for (int width = 8; width >= 2; width -= 2) {
         g.setColour(accent.withAlpha(opacity * (selected || active ? 0.065f : 0.024f)));
         g.drawRoundedRectangle(body, radius, static_cast<float>(width));
     }
 
-    auto top = widget.isGroup() ? juce::Colour(0xd02c4052) : juce::Colour(0xd02a3b4b);
-    auto bottom = juce::Colour(0x98141f2e);
+    auto top = widget.isGroup() ? mSettings.colour(0xd02c4052, 0xbcddecf6) : mSettings.colour(0xd02a3b4b, 0xedffffff);
+    auto bottom = mSettings.colour(0x98141f2e, 0xbcebf5fc);
     if (active) {
         top = top.interpolatedWith(accent, 0.26f);
         bottom = bottom.interpolatedWith(accent, 0.12f);
@@ -194,12 +196,13 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
         g.drawRoundedRectangle(body.reduced(0.75f), radius, 1.35f);
     }
 
-    const bool titleOnly = widget.isGroup() && widget.size == GroupSize::small;
-    auto header = bounds.reduced(compact ? 9 : 15, 0).removeFromTop(compact || titleOnly ? bounds.getHeight() : 38);
+    const bool titleOnly = !group && widget.size == GroupSize::small;
+    auto header = bounds.reduced(compact ? 9 : 15, 0).removeFromTop(compact ? bounds.getHeight() : headerHeight(widget));
+    if (!group) header.removeFromLeft(25);
     if (widget.isGroup()) header.removeFromRight(titleOnly ? 62 : 138);
-    else if (!compact) header.removeFromRight(132);
+    else if (!compact && !titleOnly) header.removeFromRight(132);
     g.setFont(juce::Font(juce::FontOptions(mSettings.fontSize + (widget.isGroup() ? 1.0f : 0.0f), juce::Font::bold)));
-    g.setColour(juce::Colour(0xfff0f8fc).withAlpha(opacity * (widget.inactive ? 0.6f : 1.0f)));
+    g.setColour(mSettings.colour(0xfff0f8fc, 0xff153147).withAlpha(opacity * (widget.inactive ? 0.6f : 1.0f)));
     if (compact) {
         const auto textHeight = juce::roundToInt(mSettings.fontSize) + 6;
         juce::String detail;
@@ -231,7 +234,7 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
         g.drawFittedText(juce::String(count) + (count == 1 ? " widget" : " widgets"), meta, juce::Justification::centredRight, 1);
     }
 
-    if (!group && (selected || active)) {
+    if (!group && (widget.isGroup() || !titleOnly) && (selected || active)) {
         const auto corner = body.getBottomRight() - FloatPoint{8, 8};
         g.setColour(accent.withAlpha(opacity * 0.7f));
         g.drawLine({corner - FloatPoint{8, 0}, corner - FloatPoint{0, 8}}, 1.2f);
@@ -240,15 +243,15 @@ void PatchCanvas::drawCard(juce::Graphics& g, const Widget& widget, Rect bounds)
 }
 
 void PatchCanvas::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(0xff101924));
+    g.fillAll(mSettings.colour(0xff101924, 0xffdfebf6));
     g.addTransform(patchTransform());
     const auto clip = g.getClipBounds().toFloat();
     const FloatPoint focus{0, 20};
-    g.setGradientFill({juce::Colour(0xff233a4a), focus, juce::Colour(0xff101924),
+    g.setGradientFill({mSettings.colour(0xff233a4a, 0xffc3dfec), focus, mSettings.colour(0xff101924, 0xffdfebf6),
                       FloatPoint{std::max(700.0f, clip.getWidth()), 480}, true});
     g.fillRect(clip);
-    g.setGradientFill({juce::Colour(0x77583f65), FloatPoint{mViewSize.toFloat().x, 40},
-                      juce::Colour(0x00583f65), FloatPoint{mViewSize.toFloat().x - 560.0f, 400}, true});
+    g.setGradientFill({mSettings.colour(0x77583f65, 0x548e96cc), FloatPoint{mViewSize.toFloat().x, 40},
+                      mSettings.colour(0x00583f65, 0x008e96cc), FloatPoint{mViewSize.toFloat().x - 560.0f, 400}, true});
     g.fillRect(clip);
     drawGrid(g);
 
@@ -264,7 +267,14 @@ void PatchCanvas::paint(juce::Graphics& g) {
         if (placed != mBounds.end() && isTopLevel(widget.id)) drawCard(g, widget, placed->second);
     }
     for (const auto& group : mDocument.widgets) {
-        if (!group.isGroup() || group.size == GroupSize::small) continue;
+        if (!group.isGroup()) continue;
+        const auto fold = mFolds.find(group.id);
+        if (group.size == GroupSize::small && fold == mFolds.end()) continue;
+        juce::Graphics::ScopedSaveState savedState(g);
+        if (fold != mFolds.end()) {
+            if (!g.reduceClipRegion(mBounds.at(group.id).reduced(4).withTrimmedTop(36))) continue;
+            g.beginTransparencyLayer(fold->second.opacity);
+        }
         const auto outlet = group.isVertical() ? Port::bottom : Port::right;
         const auto inlet = group.isVertical() ? Port::top : Port::left;
         const auto opposite = [](Port port) { return static_cast<Port>((static_cast<int>(sideOf(port)) + 2) % 4); };
@@ -287,10 +297,10 @@ void PatchCanvas::paint(juce::Graphics& g) {
                               outlet, opposite(cable.outlet), false);
             }
         }
-    }
-    for (const auto& widget : mDocument.widgets) {
-        const auto placed = mBounds.find(widget.id);
-        if (placed != mBounds.end() && !isTopLevel(widget.id) && mGesture.id != widget.id) drawCard(g, widget, placed->second);
+        for (const int id : group.members) {
+            if (mBounds.contains(id) && mGesture.id != id) drawCard(g, *mDocument.find(id), mBounds.at(id));
+        }
+        if (fold != mFolds.end()) g.endTransparencyLayer();
     }
     if (mGesture.kind == Drag::member && mBounds.contains(mGesture.id))
         drawCard(g, *mDocument.find(mGesture.id), mBounds.at(mGesture.id));
@@ -299,22 +309,31 @@ void PatchCanvas::paint(juce::Graphics& g) {
 void PatchCanvas::paintEndpointPanel(juce::Graphics& g, bool input) {
     auto& panel = input ? *mInputPanel : *mOutputPanel;
     const auto bounds = panel.getLocalBounds();
-    g.setGradientFill({juce::Colour(0xff203646), bounds.toFloat().getTopLeft(),
-                       juce::Colour(0xff14212f), bounds.toFloat().getBottomRight(), false});
+    g.setGradientFill({mSettings.colour(0xff203646, 0xfff7fbff), bounds.toFloat().getTopLeft(),
+                       mSettings.colour(0xff14212f, 0xffd6e5f1), bounds.toFloat().getBottomRight(), false});
     g.fillAll();
     const auto card = bounds.reduced(11).toFloat();
     g.setGradientFill({mSettings.highlight.withAlpha(0.08f), card.getTopLeft(),
-                       juce::Colour(0x76121f30), card.getBottomRight(), false});
+                       mSettings.colour(0x76121f30, 0x92ffffff), card.getBottomRight(), false});
     g.fillRoundedRectangle(card, 13);
     g.setColour(mSettings.highlight.withAlpha(0.23f));
     g.drawRoundedRectangle(card.reduced(0.5f), 13, 1);
-    auto label = bounds.reduced(26, 11).removeFromTop(38);
-    if (mSettings.endpointPanels == EndpointPanels::topBottom) label = label.removeFromLeft(140);
+    const bool sides = mSettings.endpointPanels == EndpointPanels::sides;
+    const int extent = sides ? bounds.getWidth() : bounds.getHeight();
+    auto label = sides ? Rect{47, 11, std::max(0, bounds.getWidth() - 56), 38} : Rect{51, 4, 110, 38};
+    if (sides && extent <= 46) {
+        g.setFont(juce::Font(juce::FontOptions(mSettings.fontSize, juce::Font::bold)));
+        g.setColour(mSettings.colour(0xffedf8fb, 0xff173347));
+        g.addTransform(juce::AffineTransform::rotation(juce::MathConstants<float>::halfPi).translated(23, 54));
+        g.drawText(input ? "Input" : "Output", 0, -14, 110, 28, juce::Justification::centredLeft);
+        return;
+    }
+
     g.setFont(juce::Font(juce::FontOptions(mSettings.fontSize, juce::Font::bold)));
-    g.setColour(juce::Colour(0xffedf8fb));
+    g.setColour(mSettings.colour(0xffedf8fb, 0xff173347));
     g.drawText(input ? "Input" : "Output", label, juce::Justification::centredLeft);
-    if (!endpoint(input)) {
-        g.setColour(juce::Colour(0xffbed5df));
+    if (!endpoint(input) && extent > 46) {
+        g.setColour(mSettings.colour(0xffbed5df, 0xff355567));
         g.drawFittedText("Add from the widget menu", bounds.reduced(22), juce::Justification::centred, 2);
     }
 }
@@ -360,7 +379,7 @@ void PatchCanvas::drawPorts(juce::Graphics& g, const Widget& widget) {
             g.fillEllipse({point.x - size - 4.0f, point.y - size - 4.0f, 2.0f * size + 8.0f, 2.0f * size + 8.0f});
         }
         const auto dot = FloatRect{point.x - size, point.y - size, 2.0f * size, 2.0f * size};
-        g.setColour(isOutputPort(port) ? mSettings.highlight.withAlpha(hover || candidate ? 1.0f : 0.76f) : juce::Colour(0xff13232e));
+        g.setColour(isOutputPort(port) ? mSettings.highlight.withAlpha(hover || candidate ? 1.0f : 0.76f) : mSettings.colour(0xff13232e, 0xfff8fcff));
         g.fillEllipse(dot);
         if (!isOutputPort(port)) {
             g.setColour(mSettings.highlight.withAlpha(hover || candidate ? 1.0f : 0.7f));
@@ -383,7 +402,7 @@ void PatchCanvas::paintOverChildren(juce::Graphics& g) {
     g.addTransform(patchTransform());
     for (const auto& widget : mDocument.widgets) {
         if (widget.isEndpoint() || !isTopLevel(widget.id)) continue;
-        if (!g.clipRegionIntersects(widget.bounds.expanded(12))) continue;
+        if (!g.clipRegionIntersects(mBounds.at(widget.id).expanded(12))) continue;
         drawPorts(g, widget);
     }
     if (!mPanelOverlay) drawConnectionPreview(g);

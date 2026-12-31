@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioEngine.h"
+#include "Disclosure.h"
 #include "PatchDocument.h"
 #include "ProcessorEditor.h"
 #include <map>
@@ -19,6 +20,8 @@ public:
     patch::Point viewToPatch(patch::Point point) const;
     void setEndpointPanels(juce::Component& input, juce::Component& output, juce::Component& overlay);
     void layoutEndpointPanels();
+    int expandedPanelExtent() const;
+    void refreshAudioDevices();
     void paintEndpointPanel(juce::Graphics&, bool input);
     void paintEndpointConnections(juce::Graphics&, juce::Component& overlay);
     void viewportMoved();
@@ -80,6 +83,9 @@ private:
     void removeSelected();
     void ungroup(int id);
     void renameGroup(int id);
+    void toggleCollapse(int id);
+    void animateFold(const patch::Widget& before);
+    int headerHeight(const patch::Widget& widget) const;
     void setGroupSize(int id, patch::GroupSize size, patch::Orientation orientation);
     void disconnect(int id);
     void connect(Endpoint start, Endpoint end);
@@ -130,6 +136,16 @@ private:
     std::map<std::string, std::vector<float>> mDefaults;
     std::map<int, std::unique_ptr<ProcessorEditor>> mEditors;
     std::map<int, std::unique_ptr<PatchControl<juce::TextButton>>> mGroupReset;
+    struct Fold {
+        patch::Rect origin;
+        patch::Rect fullBounds;
+        patch::GroupSize content;
+        float startOpacity = 1.0f;
+        float opacity = 1.0f;
+        FoldAnimation animation;
+    };
+    std::map<int, Fold> mFolds;
+    std::map<int, std::unique_ptr<DisclosureButton>> mDisclosure;
     std::map<int, patch::Rect> mBounds;
     juce::Component* mInputPanel = nullptr;
     juce::Component* mOutputPanel = nullptr;

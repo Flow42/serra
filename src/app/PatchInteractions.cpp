@@ -58,6 +58,10 @@ void PatchCanvas::showContext(int id, Point position, bool atPointer) {
         menu.addSubMenu("Add widget", addMenu(position));
     } else {
         const auto* group = mDocument.parent(id);
+        if (!group && !widget->isEndpoint())
+            menu.addItem(widget->size == GroupSize::small ? "Expand" : "Collapse", [owner, id] {
+                if (auto* c = owner.getComponent()) c->toggleCollapse(id);
+            });
         if (widget->isGroup()) {
             menu.addItem("Rename group...", [owner, id] { if (auto* c = owner.getComponent()) c->renameGroup(id); });
             juce::PopupMenu sizes;
@@ -259,17 +263,20 @@ void PatchCanvas::mouseDown(const juce::MouseEvent& event) {
         }
         if (!toggle && !mSelected.contains(id)) mSelected.clear();
         mSelected.insert(id);
-        mGesture.origin = mBounds.at(id);
+        if (const auto* parent = mDocument.parent(id); parent && mFolds.contains(parent->id)) return;
+        mFolds.erase(id);
+        mGesture.origin = isTopLevel(id) ? widget->bounds : mBounds.at(id);
         mGesture.before = mDocument;
         if (!isTopLevel(id)) {
             mGesture.kind = Drag::member;
         } else {
             const auto corner = mGesture.origin.getBottomRight() - point;
-            mGesture.kind = corner.x <= 18 && corner.y <= 18 ? Drag::resize : Drag::move;
+            const bool canResize = widget->isGroup() || widget->size != GroupSize::small;
+            mGesture.kind = canResize && corner.x <= 18 && corner.y <= 18 ? Drag::resize : Drag::move;
         }
-        if (event.getNumberOfClicks() == 2 && widget->isGroup()) {
+        if (event.getNumberOfClicks() == 2 && isTopLevel(id)) {
             mGesture = {};
-            setGroupSize(id, widget->size == GroupSize::small ? GroupSize::large : GroupSize::small, widget->orientation);
+            toggleCollapse(id);
         }
     } else {
         if (event.mods.isShiftDown() || commandDown(event.mods)) mGesture.previousSelection = mSelected;
@@ -414,7 +421,11 @@ void PatchCanvas::resizeWidget(Point position) {
     const auto blocked = obstacles(widget.id);
     if (std::none_of(blocked.begin(), blocked.end(), [bounds](Rect r) { return r.intersects(bounds); })) {
         widget.bounds = bounds;
-        if (widget.isGroup()) widget.size = groupModeFor(mDocument, widget, bounds, mSettings.fontSize);
+        if (widget.isGroup()) {
+            const auto mode = groupModeFor(mDocument, widget, bounds, mSettings.fontSize);
+            if (mode == GroupSize::small && widget.size != mode) widget.expandedMode = widget.size;
+            widget.size = mode;
+        }
     }
     mGridRegion = widget.bounds;
 }

@@ -82,15 +82,16 @@ cmake --build build --parallel 8
 
 ## Editing a patch
 
-- **Input** and **Output** stay in separate panels when the patch scrolls. Choose **Left and right** or **Top and bottom** in **Settings → Workspace appearance → Input / output panels**.
+- **Input** and **Output** stay in separate panels when the patch scrolls. Choose the source device and mono channel in **Input**, and the playback device in **Output**. Click either panel’s chevron to collapse or expand it. Choose **Left and right** or **Top and bottom** in **Settings → Workspace appearance → Input / output panels**.
 - Zoom around the pointer with the wheel or pinch the trackpad. The toolbar's **−**, **percentage**, and **+** controls zoom out, return to 100%, and zoom in. Keyboard shortcuts are **Ctrl+−**, **Ctrl+0**, and **Ctrl++**.
 - Hold the **middle mouse button** and drag to pan. Click the canvas to focus it, then use the **arrow keys** to pan or **Shift+Arrow** to nudge a selected effect.
 - Click **Reset** on a processor to restore its default parameters, turn off bypass, and clear its loaded model or IR. A group's **Reset** applies to all its members in one undoable edit.
-- Choose a widget from **Add widget** or the canvas context menu, then place it on the grid. Drag a card by its title and resize it from its lower-right corner. Each processor has a minimum size for its full controls.
+- Choose a widget from **Add widget** or the canvas context menu, then place it on the grid. Drag a card by its title and resize it from its lower-right corner. Each processor has a minimum size for its full controls. Click the chevron on an effect or group to collapse it to its title. Click again to expand it.
 - Connect an output dot (filled) to an input dot (outlined). Audio follows the connected route from **Input** to **Output**. Right-click a widget for keyboard-accessible connection actions.
 - Drag on the background to select effects, then use **Group**. Resizing switches between full controls, a compact list, and a title as space allows. The list follows the group's longest side. Right-click the group header and choose **List direction** to force horizontal or vertical order or return to automatic layout.
 - In medium and large groups, drag effects along the group to change their signal order. Pull an effect past the group's edge to detach it.
-- **Save** and **Open** include the layout, routing, groups, and processor settings. Use **Undo** and **Redo**, or **Ctrl+Z** and **Ctrl+Y**, for patch edits. **Settings → Workspace appearance** controls snapping, font size, animation speed, and highlight colour.
+- **Save** and **Open** include the layout, routing, groups, and processor settings. Use **Undo** and **Redo**, or **Ctrl+Z** and **Ctrl+Y**, for patch edits. **Settings → Workspace appearance** controls snapping, font size and animation speed. Set the speed to zero to disable animations.
+- Choose **Light** or **Dark** in **Settings → Workspace appearance**. Each highlight preset adapts to the theme. Expand **Advanced** to pick a custom colour.
 - CPU and XRuns appear in Debug builds.
 
 In the **Neural Amp Modeler** card, choose a `.nam` model from the dropdown. The app searches

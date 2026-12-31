@@ -171,7 +171,7 @@ Point minimumWidgetSize(const WidgetType& type, float fontSize, bool horizontal)
 
 Point groupSize(const Document& document, const Widget& group, GroupSize mode, bool vertical, float fontSize) {
     const int extra = juce::roundToInt(std::max(0.0f, fontSize - 14.0f));
-    if (mode == GroupSize::small) return {176 + extra * 4, 56};
+    if (mode == GroupSize::small) return {202 + extra * 4, 56};
     const int count = static_cast<int>(group.members.size());
     if (mode == GroupSize::medium)
         return vertical ? Point{204 + extra * 5, 56 + count * (34 + extra)}
@@ -283,6 +283,7 @@ std::string Document::serialise() const {
             {"id", widget.id}, {"type", widget.type}, {"bounds", {b.getX(), b.getY(), b.getWidth(), b.getHeight()}},
             {"title", widget.title.toStdString()}, {"parameters", widget.parameters}, {"asset", widget.asset},
             {"bypassed", widget.bypassed}, {"inactive", widget.inactive}, {"mode", static_cast<int>(widget.size)},
+            {"expandedMode", static_cast<int>(widget.expandedMode)},
             {"vertical", widget.isVertical()}, {"orientation", static_cast<int>(widget.orientation)},
             {"members", widget.members}, {"sizes", sizes}
         });
@@ -322,6 +323,9 @@ std::optional<Document> Document::parse(const std::string& text) {
             const int mode = item.at("mode").get<int>();
             if (mode < 0 || mode > 2) return std::nullopt;
             w.size = static_cast<GroupSize>(mode);
+            const int expandedMode = item.value("expandedMode", static_cast<int>(GroupSize::large));
+            if (expandedMode < 1 || expandedMode > 2) return std::nullopt;
+            w.expandedMode = static_cast<GroupSize>(expandedMode);
             const int orientation = item.value("orientation", static_cast<int>(w.isGroup()
                 ? (item.value("vertical", false) ? Orientation::vertical : Orientation::horizontal)
                 : Orientation::automatic));

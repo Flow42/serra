@@ -27,6 +27,7 @@ void PatchCanvas::setNAMModels(const std::vector<juce::File>& files, bool scanni
 
 void PatchCanvas::setSettings(Settings settings) {
     mSettings = settings;
+    if (settings.animationSpeed == 0.0f) mFolds.clear();
     fitReadableWidgets();
     for (auto& [id, editor] : mEditors) editor->setAppearance(settings.fontSize, settings.highlight);
     layoutEndpointPanels();
@@ -86,6 +87,15 @@ Cable PatchCanvas::displayCable(Cable cable) const {
     return {cable.from, cable.to, outlet, inlet};
 }
 
+void PatchCanvas::refreshAudioDevices() {
+    for (auto& [id, editor] : mEditors) editor->refreshAudioDevices();
+}
+
+int PatchCanvas::expandedPanelExtent() const {
+    return mSettings.endpointPanels == EndpointPanels::sides
+        ? 224 + std::max(0, juce::roundToInt(mSettings.fontSize) - 14) * 4 : 104;
+}
+
 void PatchCanvas::layoutEndpointPanels() {
     if (!mInputPanel || !mOutputPanel) return;
     for (const bool input : {true, false}) {
@@ -93,10 +103,19 @@ void PatchCanvas::layoutEndpointPanels() {
         const auto* node = endpoint(input);
         if (!node || !mEditors.contains(node->id)) continue;
         auto& editor = *mEditors.at(node->id);
-        if (editor.getParentComponent() != &panel) panel.addAndMakeVisible(editor);
-        editor.setHorizontalLayout(mSettings.endpointPanels == EndpointPanels::topBottom);
-        editor.setBounds(panel.getLocalBounds().reduced(11));
-        editor.setVisible(true);
+        if (editor.getParentComponent() != &panel) {
+            panel.addAndMakeVisible(editor);
+            editor.toBack();
+        }
+        const bool horizontal = mSettings.endpointPanels == EndpointPanels::topBottom;
+        auto frame = panel.getLocalBounds();
+        const int extent = horizontal ? frame.getHeight() : frame.getWidth();
+        if (horizontal) frame.setHeight(expandedPanelExtent());
+        else frame.setWidth(expandedPanelExtent());
+        editor.setHorizontalLayout(horizontal);
+        editor.setBounds(frame.reduced(11));
+        editor.setAlpha(std::clamp(static_cast<float>(extent - 46) / static_cast<float>(expandedPanelExtent() - 46), 0.0f, 1.0f));
+        editor.setVisible(extent > 46);
     }
     mInputPanel->repaint();
     mOutputPanel->repaint();
@@ -115,8 +134,10 @@ void PatchCanvas::repaintPatch() {
 void PatchCanvas::fitReadableWidgets() {
     for (auto& widget : mDocument.widgets) {
         if (widget.isEndpoint() || !isTopLevel(widget.id)) continue;
-        const auto minimum = widget.isGroup() ? groupSize(mDocument, widget, GroupSize::small, widget.isVertical(), mSettings.fontSize)
-                                              : minimumWidgetSize(*widgetType(widget.type), mSettings.fontSize);
+        auto minimum = widget.isGroup()
+            ? groupSize(mDocument, widget, GroupSize::small, widget.isVertical(), mSettings.fontSize)
+            : minimumWidgetSize(*widgetType(widget.type), mSettings.fontSize);
+        if (!widget.isGroup() && widget.size == GroupSize::small) minimum.y = 44;
         if (!fits(minimum, widget.bounds)) {
             const auto grown = widget.bounds.withSize(std::max(minimum.x, widget.bounds.getWidth()),
                                                       std::max(minimum.y, widget.bounds.getHeight()));
@@ -179,6 +200,7 @@ void PatchCanvas::updateMeters() {
 }
 
 void PatchCanvas::sync() {
+    mFolds.clear();
     fitReadableWidgets();
     for (auto it = mEditors.begin(); it != mEditors.end();) {
         if (!mDocument.find(it->first)) it = mEditors.erase(it);
@@ -188,6 +210,11 @@ void PatchCanvas::sync() {
     std::erase_if(mGroupReset, [this](const auto& pair) {
         const auto* widget = mDocument.find(pair.first);
         return !widget || !widget->isGroup();
+    });
+
+    std::erase_if(mDisclosure, [this](const auto& entry) {
+        const auto* widget = mDocument.find(entry.first);
+        return !widget || widget->isEndpoint() || !isTopLevel(entry.first);
     });
 
     auto& engine = mAudio.getDSPEngine();
@@ -228,6 +255,14 @@ void PatchCanvas::sync() {
     }
 
     for (const auto& widget : mDocument.widgets) {
+        if (!widget.isEndpoint() && isTopLevel(widget.id) && !mDisclosure.contains(widget.id)) {
+            auto& button = mDisclosure[widget.id];
+            button = std::make_unique<DisclosureButton>();
+            button->setAlwaysOnTop(true);
+            button->onClick = [this, id = widget.id] { toggleCollapse(id); };
+            button->addMouseListener(this, false);
+            addAndMakeVisible(*button);
+        }
         if (widget.isGroup()) {
             auto& reset = mGroupReset[widget.id];
             if (!reset) {
@@ -257,8 +292,8 @@ void PatchCanvas::sync() {
                 mShowNAMFolders,
                 [this, id] { resetWidget(id); }
             };
-            editor = std::make_unique<ProcessorEditor>(mProcessors.at(id), !widget.hasInput() || !widget.hasOutput(),
-                                                       std::move(actions));
+            auto* devices = widget.isEndpoint() ? &mAudio.getDeviceManager() : nullptr;
+            editor = std::make_unique<ProcessorEditor>(mProcessors.at(id), devices, widget.type == "input", std::move(actions));
             editor->setName(widget.name());
             editor->setComponentID("widget-" + juce::String(id));
             editor->addMouseListener(this, true);
@@ -325,13 +360,42 @@ void PatchCanvas::updateLayout() {
     const auto transform = patchTransform();
     for (const auto& widget : mDocument.widgets) {
         if (!isTopLevel(widget.id) || widget.isEndpoint()) continue;
-        mBounds[widget.id] = widget.bounds;
+        auto frame = widget.bounds;
+        if (auto fold = mFolds.find(widget.id); fold != mFolds.end()) {
+            const float progress = fold->second.animation.progress(mSettings.animationSpeed);
+            if (progress >= 1.0f) mFolds.erase(fold);
+            else {
+                auto& state = fold->second;
+                state.opacity = juce::jmap(progress, state.startOpacity, widget.size == GroupSize::small ? 0.0f : 1.0f);
+                const auto from = state.origin.toFloat();
+                const auto to = widget.bounds.toFloat();
+                const auto mix = [progress](float a, float b) { return juce::roundToInt(juce::jmap(progress, a, b)); };
+                frame = {mix(from.getX(), to.getX()), mix(from.getY(), to.getY()),
+                         mix(from.getWidth(), to.getWidth()), mix(from.getHeight(), to.getHeight())};
+            }
+        }
+        mBounds[widget.id] = frame;
+        const bool closed = widget.size == GroupSize::small;
+        const int y = frame.getY() + headerHeight(widget) / 2 - 12;
+        if (mDisclosure.contains(widget.id)) {
+            auto& button = *mDisclosure.at(widget.id);
+            button.describe(widget.name(), closed);
+            button.setBounds(frame.getX() + 9, y, 24, 24);
+            button.setTransform(transform);
+            button.setInterceptsMouseClicks(mPlacement.empty(), mPlacement.empty());
+        }
         if (widget.isGroup()) {
-            layoutGroup(widget);
+            if (const auto it = mFolds.find(widget.id); it != mFolds.end()) {
+                auto content = widget;
+                content.size = it->second.content;
+                content.bounds = it->second.fullBounds.withPosition(frame.getPosition());
+                layoutGroup(content);
+            } else {
+                layoutGroup(widget);
+            }
             if (mGroupReset.contains(widget.id)) {
                 auto& button = *mGroupReset.at(widget.id);
-                const int y = widget.size == GroupSize::small ? widget.bounds.getCentreY() - 12 : widget.bounds.getY() + 8;
-                button.setBounds(widget.bounds.getRight() - 69, y, 54, 24);
+                button.setBounds(frame.getRight() - 69, y, 54, 24);
                 button.setTransform(transform);
                 button.setInterceptsMouseClicks(mPlacement.empty(), mPlacement.empty());
             }
@@ -345,18 +409,26 @@ void PatchCanvas::updateLayout() {
         if (isDocked(id)) continue;
         const auto* group = mDocument.parent(id);
         const auto location = mBounds.find(id);
-        const bool full = location != mBounds.end() && (!group || group->size == GroupSize::large);
+        const auto& card = group ? *group : *mDocument.find(id);
+        const auto fold = mFolds.find(card.id);
+        const bool animating = fold != mFolds.end();
+        const auto mode = animating ? fold->second.content : card.size;
+        auto frame = location != mBounds.end() ? location->second : Rect{};
+        if (group && animating) frame = frame.getIntersection(mBounds.at(group->id).reduced(8));
+        const bool full = !frame.isEmpty() && mode == GroupSize::large;
         editor->setVisible(full);
         if (full) {
-            const auto bounds = location->second;
+            const auto bounds = animating && !group
+                ? fold->second.fullBounds.withPosition(frame.getPosition()) : location->second;
+            const float opacity = animating ? fold->second.opacity : 1.0f;
             const auto& type = *widgetType(mDocument.find(id)->type);
             const auto horizontal = minimumWidgetSize(type, mSettings.fontSize, true);
             editor->setHorizontalLayout((!group || !group->isVertical()) && fits(horizontal, bounds));
-            editor->setBounds(bounds);
+            editor->setCardBounds(frame, bounds);
             editor->setTransform(transform);
-            editor->setInterceptsMouseClicks(mPlacement.empty(), mPlacement.empty());
+            editor->setInterceptsMouseClicks(!animating && mPlacement.empty(), !animating && mPlacement.empty());
             const bool moving = mGesture.moved && (mGesture.kind == Drag::move || mGesture.kind == Drag::member);
-            editor->setAlpha(moving && mGesture.id != id && (!group || group->id != mGesture.id) ? 0.63f : 1.0f);
+            editor->setAlpha(moving && mGesture.id != id && (!group || group->id != mGesture.id) ? 0.63f : opacity);
             if (mGesture.id == id) editor->toFront(false);
         }
     }
@@ -496,6 +568,7 @@ void PatchCanvas::setControlsInteractive(bool enabled) {
     for (auto& [id, editor] : mEditors)
         if (!isDocked(id)) editor->setInterceptsMouseClicks(enabled, enabled);
     for (auto& [id, reset] : mGroupReset) reset->setInterceptsMouseClicks(enabled, enabled);
+    for (auto& [id, button] : mDisclosure) button->setInterceptsMouseClicks(enabled, enabled);
 }
 
 void PatchCanvas::setParameter(int id, int index, float value) {
@@ -583,6 +656,11 @@ void PatchCanvas::groupSelection() {
     Rect selection;
     for (const int id : group.members) {
         auto* member = mDocument.find(id);
+        if (member->size == GroupSize::small) {
+            member->size = GroupSize::large;
+            const auto expanded = member->sizes[static_cast<size_t>(GroupSize::large)];
+            member->bounds.setHeight(std::max(1, expanded.y));
+        }
         position.x = std::min(position.x, member->bounds.getX());
         position.y = std::min(position.y, member->bounds.getY());
         selection = selection.getUnion(member->bounds);
@@ -668,6 +746,51 @@ void PatchCanvas::renameGroup(int id) {
     }), true);
 }
 
+int PatchCanvas::headerHeight(const Widget& widget) const {
+    if (widget.size != GroupSize::small) return 40;
+    const auto fold = mFolds.find(widget.id);
+    if (fold == mFolds.end()) return widget.bounds.getHeight();
+    return juce::roundToInt(juce::jmap(fold->second.opacity, static_cast<float>(widget.bounds.getHeight()), 40.0f));
+}
+
+void PatchCanvas::animateFold(const Widget& before) {
+    const auto& target = *mDocument.find(before.id);
+    if (mSettings.animationSpeed > 0.0f && mBounds.contains(before.id) && before != target) {
+        const auto& expanded = target.size == GroupSize::small ? before : target;
+        const auto prior = mFolds.find(before.id);
+        float initial = before.size == GroupSize::small ? 0.0f : 1.0f;
+        if (prior != mFolds.end()) initial = prior->second.opacity;
+        mFolds[before.id] = {mBounds.at(before.id), expanded.bounds, expanded.size, initial, initial, {}};
+        updateAnimation();
+    }
+    updateLayout();
+}
+
+void PatchCanvas::toggleCollapse(int id) {
+    auto* widget = mDocument.find(id);
+    if (!widget || widget->isEndpoint() || !isTopLevel(id)) return;
+    const bool expand = widget->size == GroupSize::small;
+    if (widget->isGroup()) {
+        setGroupSize(id, expand ? widget->expandedMode : GroupSize::small, widget->orientation);
+        return;
+    }
+    auto before = mDocument;
+    auto& expanded = widget->sizes[static_cast<size_t>(GroupSize::large)];
+    if (expand) {
+        const auto minimum = minimumWidgetSize(*widgetType(widget->type), mSettings.fontSize);
+        const auto full = widget->bounds.withSize(std::max(minimum.x, expanded.x), std::max(minimum.y, expanded.y));
+        widget->bounds = freePlace(full, obstacles(id), mSettings.grid);
+        expanded = {};
+        widget->size = GroupSize::large;
+    } else {
+        expanded = {widget->bounds.getWidth(), widget->bounds.getHeight()};
+        widget->bounds.setHeight(44);
+        widget->size = GroupSize::small;
+    }
+    animateFold(*before.find(id));
+    record(std::move(before));
+}
+
 void PatchCanvas::setGroupSize(int id, GroupSize size, Orientation orientation) {
     auto* group = mDocument.find(id);
     if (!group || !group->isGroup()) return;
@@ -678,6 +801,7 @@ void PatchCanvas::setGroupSize(int id, GroupSize size, Orientation orientation) 
         group->sizes[static_cast<size_t>(GroupSize::medium)] = {};
         group->orientation = orientation;
     }
+    if (size == GroupSize::small && group->size != GroupSize::small) group->expandedMode = group->size;
     group->size = size;
     auto extent = group->sizes[static_cast<size_t>(size)];
     const auto minimum = groupSize(mDocument, *group, size, group->isVertical(), mSettings.fontSize);
@@ -688,7 +812,7 @@ void PatchCanvas::setGroupSize(int id, GroupSize size, Orientation orientation) 
     }
     group->bounds = freePlace(group->bounds.withSize(extent.x, extent.y), obstacles(id), mSettings.grid);
     if (size == GroupSize::small) mSelected = {id};
-    updateLayout();
+    animateFold(*before.find(id));
     record(std::move(before));
 }
 

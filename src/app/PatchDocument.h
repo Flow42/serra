@@ -43,6 +43,7 @@ struct Widget {
     bool bypassed = false;
     bool inactive = false;
     GroupSize size = GroupSize::large;
+    GroupSize expandedMode = GroupSize::large;
     Orientation orientation = Orientation::automatic;
     std::vector<int> members;
     std::array<Point, 3> sizes{};
@@ -76,6 +77,11 @@ struct Settings {
     float animationSpeed = 1.0f;
     juce::Colour highlight{0xff88dfda};
     EndpointPanels endpointPanels = EndpointPanels::sides;
+    bool light = false;
+
+    juce::Colour colour(juce::uint32 dark, juce::uint32 daylight) const {
+        return juce::Colour(light ? daylight : dark);
+    }
 };
 
 struct Document {

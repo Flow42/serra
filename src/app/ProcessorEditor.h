@@ -1,4 +1,5 @@
 #pragma once
+#include "AudioEndpointSelector.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "guitarfx/NAMProcessor.h"
@@ -40,9 +41,13 @@ public:
         std::function<void()> reset;
     };
 
-    ProcessorEditor(std::shared_ptr<Processor> processor, bool meter, Actions actions)
+    ProcessorEditor(std::shared_ptr<Processor> processor, juce::AudioDeviceManager* devices, bool input, Actions actions)
         : mProcessor(std::move(processor)), mActions(std::move(actions)),
-          mNAM(std::dynamic_pointer_cast<NAMProcessor>(mProcessor)), mMeter(meter) {
+          mNAM(std::dynamic_pointer_cast<NAMProcessor>(mProcessor)) {
+        if (devices) {
+            mRouting = std::make_unique<AudioEndpointSelector>(*devices, input);
+            addAndMakeVisible(*mRouting);
+        }
         mBypass.setButtonText("Bypass");
         mBypass.setClickingTogglesState(true);
         mBypass.onClick = [this] { mActions.bypass(mBypass.getToggleState()); };
@@ -134,11 +139,22 @@ public:
         repaint();
     }
 
+    void refreshAudioDevices() { if (mRouting) mRouting->refresh(); }
+
     void setLevels(float left, float right = -1.0f) {
-        if (!mMeter) return;
+        if (!mRouting) return;
         mLeft = left;
         mRight = right;
         repaint(mMeterBounds);
+    }
+
+    // Keep controls at full size while the component clips the closing part of the card.
+    void setCardBounds(juce::Rectangle<int> frame, juce::Rectangle<int> expanded) {
+        const auto size = expanded.withZeroOrigin();
+        const bool changed = size != mLayoutBounds;
+        mLayoutBounds = size;
+        if (changed && getWidth() == frame.getWidth() && getHeight() == frame.getHeight()) resized();
+        setBounds(frame);
     }
 
     void setHorizontalLayout(bool horizontal) {
@@ -208,14 +224,14 @@ public:
     }
 
     void resized() override {
-        auto body = getLocalBounds().reduced(12, 6);
-        auto header = mMeter && mHorizontal ? body.removeFromLeft(160) : body.removeFromTop(32);
-        if (mMeter) header = mHorizontal ? header.removeFromBottom(27).withTrimmedRight(16) : body.removeFromTop(28);
+        auto body = (mLayoutBounds.isEmpty() ? getLocalBounds() : mLayoutBounds).reduced(12, 6);
+        auto header = mRouting && mHorizontal ? body.removeFromLeft(160) : body.removeFromTop(32);
+        if (mRouting) header = mHorizontal ? header.removeFromBottom(27).withTrimmedRight(16) : body.removeFromTop(28);
         else header = header.reduced(0, 4);
         mBypass.setBounds(header.removeFromRight(72));
         header.removeFromRight(6);
         mReset.setBounds(header.removeFromRight(54));
-        body.removeFromTop(mMeter && mHorizontal ? 5 : 6);
+        body.removeFromTop(mRouting && mHorizontal ? 5 : 6);
         if (mHasAsset) {
             auto row = body.removeFromTop(29);
             if (mHorizontal) {
@@ -230,8 +246,11 @@ public:
                 if (mNAM) mAssetStatus.setBounds(body.removeFromTop(21));
             }
         }
-        if (mMeter && mHorizontal) {
-            mMeterBounds = body.removeFromRight(body.getWidth() / 2).reduced(12, 12);
+        if (mRouting && mHorizontal) {
+            auto routing = body.removeFromLeft(std::min(324, body.getWidth() * 40 / 100));
+            mRouting->setBounds(routing.withSizeKeepingCentre(routing.getWidth(), mRouting->preferredHeight()));
+            body.removeFromLeft(12);
+            mMeterBounds = body.removeFromRight(body.getWidth() * 42 / 100).reduced(12, 12);
             if (!mSliders.empty()) {
                 auto row = body.withSizeKeepingCentre(body.getWidth(), 30);
                 mLabels.front()->setBounds(row.removeFromLeft(42));
@@ -239,7 +258,9 @@ public:
             }
             return;
         }
-        if (mMeter) {
+        if (mRouting) {
+            mRouting->setBounds(body.removeFromTop(mRouting->preferredHeight()));
+            body.removeFromTop(5);
             auto controls = body.removeFromTop(34);
             if (!mSliders.empty()) {
                 mLabels.front()->setBounds(controls.removeFromLeft(50));
@@ -265,7 +286,7 @@ public:
     }
 
     void paint(juce::Graphics& g) override {
-        if (!mMeter) return;
+        if (!mRouting) return;
         auto bars = mMeterBounds.toFloat();
         const int count = mRight < 0.0f ? 1 : 2;
         if (!mHorizontal) {
@@ -276,7 +297,7 @@ public:
                 auto bar = bars.removeFromLeft(barWidth).reduced(4, 0);
                 const float peak = channel == 0 ? mLeft : mRight;
                 const float fill = std::clamp((juce::Decibels::gainToDecibels(peak, -60.0f) + 60.0f) / 60.0f, 0.0f, 1.0f);
-                g.setColour(juce::Colour(0x56111e2b));
+                g.setColour(findColour(juce::Slider::backgroundColourId));
                 g.fillRoundedRectangle(bar, 5);
                 g.setGradientFill({mHighlight.withAlpha(0.52f), bar.getBottomLeft(),
                     peak > 0.98f ? juce::Colour(0xfff39576) : mHighlight, bar.getTopLeft(), false});
@@ -287,14 +308,14 @@ public:
                 const auto y = scale.getY() - scale.getHeight() * static_cast<float>(db) / 60.0f;
                 g.setColour(juce::Colour(0x344c6c7d));
                 g.drawHorizontalLine(juce::roundToInt(y), static_cast<float>(mMeterBounds.getX()), scale.getX() - 3);
-                g.setColour(juce::Colour(0xffb1c9ce));
+                g.setColour(findColour(juce::Label::textColourId));
                 g.drawText(juce::String(db), scale.withY(y - 9).withHeight(18), juce::Justification::centredRight);
             }
             return;
         }
         for (int channel = 0; channel < count; ++channel) {
             auto bar = bars.removeFromTop(mMeterBounds.toFloat().getHeight() / static_cast<float>(count)).reduced(0, 3);
-            g.setColour(juce::Colour(0x282c4d58));
+            g.setColour(findColour(juce::Slider::backgroundColourId));
             g.fillRoundedRectangle(bar, 3);
             const float peak = channel == 0 ? mLeft : mRight;
             const float fill = std::clamp((20.0f * std::log10(std::max(peak, 0.001f)) + 60.0f) / 60.0f, 0.0f, 1.0f);
@@ -307,9 +328,10 @@ private:
     std::shared_ptr<Processor> mProcessor;
     Actions mActions;
     std::shared_ptr<NAMProcessor> mNAM;
-    bool mMeter;
+    std::unique_ptr<AudioEndpointSelector> mRouting;
     bool mHasAsset = false;
     bool mHorizontal = false;
+    juce::Rectangle<int> mLayoutBounds;
     float mLeft = 0.0f;
     float mRight = -1.0f;
     juce::Colour mHighlight;
