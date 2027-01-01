@@ -3,6 +3,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "guitarfx/NAMProcessor.h"
+#include "guitarfx/WaveformProcessor.h"
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -43,7 +44,8 @@ public:
 
     ProcessorEditor(std::shared_ptr<Processor> processor, juce::AudioDeviceManager* devices, SineInput* sine, Actions actions)
         : mProcessor(std::move(processor)), mActions(std::move(actions)),
-          mNAM(std::dynamic_pointer_cast<NAMProcessor>(mProcessor)) {
+          mNAM(std::dynamic_pointer_cast<NAMProcessor>(mProcessor)),
+          mWaveform(std::dynamic_pointer_cast<WaveformProcessor>(mProcessor)) {
         if (devices) {
             mRouting = std::make_unique<AudioEndpointSelector>(*devices, sine);
             addAndMakeVisible(*mRouting);
@@ -232,6 +234,10 @@ public:
         header.removeFromRight(6);
         mReset.setBounds(header.removeFromRight(54));
         body.removeFromTop(mRouting && mHorizontal ? 5 : 6);
+        if (mWaveform) {
+            mMeterBounds = body;
+            return;
+        }
         if (mHasAsset) {
             auto row = body.removeFromTop(29);
             if (mHorizontal) {
@@ -286,6 +292,10 @@ public:
     }
 
     void paint(juce::Graphics& g) override {
+        if (mWaveform) {
+            paintWaveform(g);
+            return;
+        }
         if (!mRouting) return;
         auto bars = mMeterBounds.toFloat();
         const int count = mRight < 0.0f ? 1 : 2;
@@ -325,9 +335,43 @@ public:
     }
 
 private:
+    void paintWaveform(juce::Graphics& g) const {
+        if (mMeterBounds.isEmpty()) return;
+        const auto bounds = mMeterBounds.toFloat();
+        g.setColour(findColour(juce::Slider::backgroundColourId));
+        g.fillRoundedRectangle(bounds, 5.0f);
+        g.setColour(mHighlight.withAlpha(0.18f));
+        for (int i = 1; i < 8; ++i) {
+            const auto x = bounds.getX() + bounds.getWidth() * static_cast<float>(i) / 8.0f;
+            g.drawVerticalLine(juce::roundToInt(x), bounds.getY(), bounds.getBottom());
+        }
+        g.drawHorizontalLine(mMeterBounds.getCentreY(), bounds.getX(), bounds.getRight());
+        if (mWaveform->isBypassed()) return;
+
+        const auto trace = mWaveform->snapshot();
+        const int width = std::min(mMeterBounds.getWidth(), static_cast<int>(trace.size()));
+        const float step = bounds.getWidth() / static_cast<float>(width);
+        const auto y = [bounds](float sample) {
+            return bounds.getCentreY() - std::clamp(sample, -1.0f, 1.0f) * (bounds.getHeight() * 0.5f - 2.0f);
+        };
+        // Keep both peaks in each pixel column so short transients stay visible.
+        g.setColour(mHighlight);
+        float previous = trace.front();
+        for (int i = 0; i < width; ++i) {
+            const auto first = trace.begin() + i * static_cast<int>(trace.size()) / width;
+            const auto last = trace.begin() + (i + 1) * static_cast<int>(trace.size()) / width;
+            const auto [low, high] = std::minmax_element(first, last);
+            const float top = y(std::max(previous, *high));
+            const float bottom = y(std::min(previous, *low));
+            g.fillRect(bounds.getX() + step * static_cast<float>(i), top, step, bottom - top + 1.0f);
+            previous = *(last - 1);
+        }
+    }
+
     std::shared_ptr<Processor> mProcessor;
     Actions mActions;
     std::shared_ptr<NAMProcessor> mNAM;
+    std::shared_ptr<WaveformProcessor> mWaveform;
     std::unique_ptr<AudioEndpointSelector> mRouting;
     bool mHasAsset = false;
     bool mHorizontal = false;

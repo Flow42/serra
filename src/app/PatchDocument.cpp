@@ -31,8 +31,8 @@ int alignAxis(int start, int end, int targetStart, int targetEnd, int tolerance,
 }
 }
 
-const std::array<WidgetType, 7>& widgetTypes() {
-    static const std::array<WidgetType, 7> types{{
+const std::array<WidgetType, 8>& widgetTypes() {
+    static const std::array<WidgetType, 8> types{{
         {"input", "Input", "Signal", {192, 144}},
         {"output", "Output", "Signal", {192, 144}},
         {"input_gain", "Gain", "Dynamics", {192, 128}},
@@ -40,6 +40,7 @@ const std::array<WidgetType, 7>& widgetTypes() {
         {"nam", "Neural Amp Modeler", "Amp & cabinet", {336, 128}},
         {"cabinet", "Cabinet IR", "Amp & cabinet", {272, 112}},
         {"eq", "Equalizer", "Tone", {332, 240}},
+        {"waveform", "Waveform", "Analysis", {360, 196}},
     }};
     return types;
 }
@@ -160,6 +161,7 @@ std::vector<int> Document::ordered(const std::set<int>& selected) const {
 Point minimumWidgetSize(const WidgetType& type, float fontSize, bool horizontal) {
     const std::string_view id{type.id};
     const int extra = juce::roundToInt(std::max(0.0f, fontSize - 14.0f));
+    if (id == "waveform") return {256 + extra * 6, 132};
     if (id == "nam") return horizontal ? Point{344 + extra * 8, 118} : Point{312 + extra * 8, 132};
     if (id == "cabinet") return horizontal ? Point{264 + extra * 5, 96} : Point{244 + extra * 5, 124};
     const int count = id == "eq" ? 6 : id == "noise_gate" ? 4 : 1;

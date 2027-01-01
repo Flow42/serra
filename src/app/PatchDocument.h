@@ -28,7 +28,7 @@ struct WidgetType {
     Point size;
 };
 
-const std::array<WidgetType, 7>& widgetTypes();
+const std::array<WidgetType, 8>& widgetTypes();
 const WidgetType* widgetType(const std::string& id);
 bool isOutputPort(Port port);
 Port sideOf(Port port);

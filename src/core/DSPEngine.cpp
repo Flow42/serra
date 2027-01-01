@@ -5,6 +5,7 @@
 #include "guitarfx/CabinetProcessor.h"
 #include "guitarfx/EQProcessor.h"
 #include "guitarfx/OutputProcessor.h"
+#include "guitarfx/WaveformProcessor.h"
 #include <chrono>
 #include <algorithm>
 #include <xmmintrin.h>
@@ -52,6 +53,7 @@ std::shared_ptr<Processor> DSPEngine::createProcessor(const std::string& type) c
     if (type == "nam") return std::make_shared<NAMProcessor>(mLoader);
     if (type == "cabinet") return std::make_shared<CabinetProcessor>(mLoader);
     if (type == "eq") return std::make_shared<EQProcessor>();
+    if (type == "waveform") return std::make_shared<WaveformProcessor>();
     if (type == "output") return mOutputProcessor;
     return {};
 }

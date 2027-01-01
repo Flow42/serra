@@ -10,13 +10,20 @@ public:
     AudioEndpointSelector(juce::AudioDeviceManager& manager, SineInput* sine)
         : mManager(manager), mSine(sine) {
         const bool input = sine != nullptr;
-        mDeviceLabel.setText(input ? "Source" : "Device", juce::dontSendNotification);
+        mDeviceLabel.setText("Device", juce::dontSendNotification);
         addAndMakeVisible(mDeviceLabel);
-        mDevice.setName(input ? "Input source" : "Output device");
+        mDevice.setName(input ? "Input device" : "Output device");
         mDevice.setScrollWheelEnabled(false);
         mDevice.onChange = [this] { chooseDevice(); };
         addAndMakeVisible(mDevice);
         if (input) {
+            mGenerator.setTooltip("Use the sine generator instead of live input");
+            mGenerator.onClick = [this] {
+                setPlayback(mGenerator.getToggleState() ? SineInput::Mode::idle : SineInput::Mode::device);
+                refresh();
+                resized();
+            };
+            addAndMakeVisible(mGenerator);
             mChannelLabel.setText("Channel", juce::dontSendNotification);
             addAndMakeVisible(mChannelLabel);
             mChannel.setName("Input channel");
@@ -69,17 +76,18 @@ public:
         auto devices = type ? type->getDeviceNames(mSine != nullptr) : juce::StringArray{};
         if (mSine) {
             const bool generating = mSine->mode() != SineInput::Mode::device;
-            if (devices.isEmpty()) devices.add("Audio input");
-            devices.insert(0, "Sine wave");
-            populate(mDevice, devices, generating ? 0 : devices.indexOf(setup.inputDeviceName),
-                     "Select input", "No inputs");
+            mGenerator.setToggleState(generating, juce::dontSendNotification);
+            mDeviceLabel.setText(generating ? "Note" : "Device", juce::dontSendNotification);
+            mDevice.setVisible(!generating);
             mChannel.setVisible(!generating);
-            mChannelLabel.setText(generating ? "Note" : "Channel", juce::dontSendNotification);
+            mChannelLabel.setVisible(!generating);
             mNote.setVisible(generating);
             mOctave.setVisible(generating);
             mPlay.setVisible(generating);
             mPulse.setVisible(generating);
             if (generating) return;
+            populate(mDevice, devices, devices.indexOf(setup.inputDeviceName), "Select input", "No inputs",
+                     type && type->getTypeName() == "ALSA");
             auto* active = mManager.getCurrentAudioDevice();
             const auto channels = active ? active->getInputChannelNames() : juce::StringArray{};
             populate(mChannel, channels, setup.inputChannels.findNextSetBit(0), "Select channel", "No channels");
@@ -90,42 +98,62 @@ public:
 
     int preferredHeight(bool horizontal) const {
         if (!mSine) return 28;
-        return mPlay.isVisible() && !horizontal ? 92 : 60;
+        return horizontal ? 60 : 92;
     }
 
     void resized() override {
         auto row = getLocalBounds();
-        if (mPlay.isVisible()) {
-            if (getHeight() > 60) {
-                auto buttons = row.removeFromBottom(32).withTrimmedTop(4);
-                mPlay.setBounds(buttons.removeFromLeft(buttons.getWidth() / 2 - 2));
-                mPulse.setBounds(buttons.withTrimmedLeft(4));
-            } else {
-                auto buttons = row.removeFromRight(76).withTrimmedLeft(4);
-                mPlay.setBounds(buttons.removeFromTop(28));
-                mPulse.setBounds(buttons.removeFromBottom(28));
-            }
-        }
         if (mSine) {
-            auto channel = row.removeFromBottom((row.getHeight() - 4) / 2);
-            mChannelLabel.setBounds(channel.removeFromLeft(57));
-            mChannel.setBounds(channel);
-            mNote.setBounds(channel.removeFromLeft(channel.getWidth() / 2 + 4));
-            mOctave.setBounds(channel.withTrimmedLeft(4));
+            const bool compact = getHeight() <= 60;
+            mGenerator.setButtonText(compact ? "Sine" : "Sine generator");
+            if (!compact) mGenerator.setBounds(row.removeFromTop(32).withTrimmedBottom(4));
+            auto second = row.removeFromBottom(28);
+            if (compact) mGenerator.setBounds(second.removeFromRight(68).withTrimmedLeft(4));
+            if (mGenerator.getToggleState()) {
+                mPlay.setBounds(second.removeFromLeft(second.getWidth() / 2 - 2));
+                mPulse.setBounds(second.withTrimmedLeft(4));
+            } else {
+                mChannelLabel.setBounds(second.removeFromLeft(57));
+                mChannel.setBounds(second);
+            }
             row.removeFromBottom(4);
         }
         mDeviceLabel.setBounds(row.removeFromLeft(57));
-        mDevice.setBounds(row);
+        if (mGenerator.getToggleState()) {
+            mNote.setBounds(row.removeFromLeft(row.getWidth() / 2));
+            mOctave.setBounds(row.withTrimmedLeft(4));
+        } else {
+            mDevice.setBounds(row);
+        }
     }
 
 private:
+    // JUCE exposes ALSA PCM descriptions, including aliases for the same sound card.
+    static bool isSecondaryInput(const juce::String& name) {
+        return name.startsWithIgnoreCase("Discard all samples")
+            || name.startsWithIgnoreCase("Rate Converter")
+            || name.startsWithIgnoreCase("Plugin ")
+            || name.containsIgnoreCase("; Front output / input")
+            || name.containsIgnoreCase("; Direct sample snooping")
+            || name.containsIgnoreCase("; Hardware device with all software conversions")
+            || name.containsIgnoreCase("Audio Output")
+            || name.containsIgnoreCase("Surround output");
+    }
+
     static void populate(juce::ComboBox& box, const juce::StringArray& names, int index,
-                         const char* prompt, const char* unavailable) {
+                         const char* prompt, const char* unavailable, bool groupAlsaInputs = false) {
         box.clear(juce::dontSendNotification);
-        box.addItemList(names, 1);
+        juce::PopupMenu more;
+        for (int i = 0; i < names.size(); ++i) {
+            if (groupAlsaInputs && i != index && isSecondaryInput(names[i]))
+                more.addItem(i + 1, names[i]);
+            else
+                box.addItem(names[i], i + 1);
+        }
+        if (more.getNumItems() > 0) box.getRootMenu()->addSubMenu("More inputs", more);
         box.setTextWhenNothingSelected(names.isEmpty() ? unavailable : prompt);
         box.setEnabled(!names.isEmpty());
-        box.setSelectedItemIndex(index, juce::dontSendNotification);
+        box.setSelectedId(index + 1, juce::dontSendNotification);
         box.setTooltip(box.getName() + (index >= 0 ? ": " + names[index] : juce::String{}));
     }
 
@@ -139,14 +167,6 @@ private:
     void chooseDevice() {
         const auto name = mDevice.getText();
         if (mDevice.getSelectedItemIndex() < 0 || name.isEmpty()) return;
-        if (mSine) {
-            const bool generate = mDevice.getSelectedItemIndex() == 0;
-            setPlayback(generate ? SineInput::Mode::idle : SineInput::Mode::device);
-            refresh();
-            if (auto* parent = getParentComponent()) parent->resized();
-            resized();
-            if (generate || name == mManager.getAudioDeviceSetup().inputDeviceName) return;
-        }
         auto* type = mManager.getCurrentDeviceTypeObject();
         if (!type || (mSine && !type->getDeviceNames(true).contains(name))) return;
         auto setup = mManager.getAudioDeviceSetup();
@@ -179,6 +199,7 @@ private:
     SineInput* const mSine;
     juce::Label mDeviceLabel, mChannelLabel;
     juce::ComboBox mDevice, mChannel;
+    juce::ToggleButton mGenerator{"Sine generator"};
     juce::ComboBox mNote, mOctave;
     juce::TextButton mPlay{"Play"}, mPulse{"Pulse"};
 };

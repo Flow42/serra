@@ -1,6 +1,7 @@
 #include "guitarfx/DSPEngine.h"
 #include "guitarfx/InputGainProcessor.h"
 #include "guitarfx/SineInput.h"
+#include "guitarfx/WaveformProcessor.h"
 #include "guitarfx/NAMProcessor.h"
 #include "guitarfx/NoiseGateProcessor.h"
 #include "guitarfx/EQProcessor.h"
@@ -365,6 +366,40 @@ bool testNAMModelSelection() {
     return true;
 }
 
+bool testWaveform() {
+    DSPEngine engine;
+    constexpr int blockSize = 127;
+    engine.prepare(48000.0, blockSize);
+    auto scope = std::dynamic_pointer_cast<WaveformProcessor>(engine.createProcessor("waveform"));
+    ASSERT_TRUE(scope);
+    engine.setPatch({scope}, {scope}, true);
+
+    std::vector<float> input(blockSize), output(blockSize);
+    const float* in = input.data();
+    float* out = output.data();
+    int position = 0;
+    const auto sample = [](int i) { return static_cast<float>(i % 251 - 125) / 512.0f; };
+    for (int block = 0; block < 40; ++block) {
+        for (auto& value : input) value = sample(position++);
+        engine.process(&in, 1, &out, 1, blockSize);
+        ASSERT_TRUE(output == input);
+    }
+    const auto trace = scope->snapshot();
+    for (size_t i = 0; i < trace.size(); ++i)
+        ASSERT_TRUE(trace[i] == sample(position - static_cast<int>(trace.size() - i)));
+
+    scope->setBypass(true);
+    scope->process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(output == input);
+    ASSERT_TRUE(scope->snapshot() == WaveformProcessor::Trace{});
+    scope->setBypass(false);
+    scope->process(&in, 1, &out, 1, blockSize);
+    ASSERT_TRUE(scope->snapshot().back() == input.back());
+    scope->reset();
+    ASSERT_TRUE(scope->snapshot() == WaveformProcessor::Trace{});
+    return true;
+}
+
 bool testPatchRouting() {
     DSPEngine engine;
     constexpr int blockSize = 128;
@@ -417,6 +452,7 @@ int main() {
     RUN_TEST(testNaNInfRobustness);
     RUN_TEST(testNAMModelLoading);
     RUN_TEST(testNAMModelSelection);
+    RUN_TEST(testWaveform);
     RUN_TEST(testPatchRouting);
 
     if (failed) {

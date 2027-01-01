@@ -196,6 +196,7 @@ void PatchCanvas::updateMeters() {
         const auto* widget = mDocument.find(id);
         if (widget->type == "input") editor->setLevels(mAudio.getLeftInputPeak());
         if (widget->type == "output") editor->setLevels(mAudio.getLeftOutputPeak(), mAudio.getRightOutputPeak());
+        if (widget->type == "waveform") editor->repaint();
     }
 }
 
@@ -242,6 +243,8 @@ void PatchCanvas::sync() {
         for (auto& widget : mDocument.widgets) {
             if (widget.isGroup()) continue;
             const auto& proc = mProcessors.at(widget.id);
+            if (widget.type == "waveform" && (!path || !std::ranges::contains(*path, widget.id)))
+                proc->reset();
             proc->setBypass(widget.bypassed || widget.inactive);
             for (int i = 0; i < proc->getNumParameters(); ++i) {
                 const auto param = static_cast<size_t>(i);
@@ -590,6 +593,7 @@ void PatchCanvas::resetWidget(int id) {
     if (!target) return;
     auto before = mDocument;
     const auto reset = [this](Widget& widget) {
+        if (widget.type == "waveform") mProcessors.at(widget.id)->reset();
         widget.parameters = mDefaults.at(widget.type);
         widget.asset.clear();
         widget.bypassed = false;
