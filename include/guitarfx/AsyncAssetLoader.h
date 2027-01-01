@@ -59,6 +59,8 @@ private:
 
 class AsyncAssetLoader {
 public:
+    static constexpr int namBlockSize = 512;
+
     AsyncAssetLoader();
     ~AsyncAssetLoader();
 

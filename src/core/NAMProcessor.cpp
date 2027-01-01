@@ -5,7 +5,9 @@
 namespace {
 void processModel(nam::DSP& model, float* buffer, int numSamples) {
     // The device block can be larger than the buffer configured on the loader thread.
-    const int maxBlockSize = model.GetMaxBufferSize();
+    // Slimmable WaveNet resets its inner DSP but reports zero on the wrapper.
+    const int reportedSize = model.GetMaxBufferSize();
+    const int maxBlockSize = reportedSize > 0 ? reportedSize : AsyncAssetLoader::namBlockSize;
     for (int offset = 0; offset < numSamples;) {
         const int blockSize = std::min(maxBlockSize, numSamples - offset);
         float* channels[] = {buffer + offset};

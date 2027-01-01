@@ -110,14 +110,14 @@ void AsyncAssetLoader::run() {
             try {
                 model = nam::get_dsp(std::filesystem::path(req.filepath));
                 if (model && model->NumInputChannels() == 1 && model->NumOutputChannels() == 1) {
-                    model->Reset(req.sampleRate, 512);
+                    model->Reset(req.sampleRate, namBlockSize);
 
                     // Warm with a small block of silence.
-                    std::vector<float> warmInput(512, 0.0f);
-                    std::vector<float> warmOutput(512, 0.0f);
+                    std::vector<float> warmInput(namBlockSize, 0.0f);
+                    std::vector<float> warmOutput(namBlockSize, 0.0f);
                     float* inputPtrs[1] = { warmInput.data() };
                     float* outputPtrs[1] = { warmOutput.data() };
-                    model->process(inputPtrs, outputPtrs, 512);
+                    model->process(inputPtrs, outputPtrs, namBlockSize);
                 } else {
                     model.reset();
                 }

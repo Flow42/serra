@@ -366,6 +366,48 @@ bool testNAMModelSelection() {
     return true;
 }
 
+bool testNAMFrequentSwitching() {
+    const std::filesystem::path modelDir = GUITARFX_NAM_EXAMPLE_MODELS_DIR;
+    constexpr int blockSize = 1024;
+    DSPEngine engine;
+    engine.prepare(48000.0, blockSize);
+    auto modeler = std::dynamic_pointer_cast<NAMProcessor>(engine.createProcessor("nam"));
+    ASSERT_TRUE(modeler);
+    engine.setPatch({modeler}, {modeler}, true);
+
+    const std::vector<float> input(blockSize, 0.125f);
+    std::vector<float> output(blockSize);
+    const float* in = input.data();
+    float* out = output.data();
+    const auto render = [&](int samples) {
+        engine.process(&in, 1, &out, 1, samples);
+        return std::all_of(output.begin(), output.begin() + samples, [](float sample) {
+            return std::isfinite(sample);
+        });
+    };
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    for (int round = 0; round < 12; ++round) {
+        for (const char* name : {"lstm.nam", "slimmable_wavenet.nam", "wavenet.nam", "A2.nam"}) {
+            modeler->setSetting("model_path", (modelDir / name).string());
+            while (modeler->getLoadStatus() == NAMProcessor::LoadStatus::loading) {
+                ASSERT_TRUE(std::chrono::steady_clock::now() < deadline);
+                ASSERT_TRUE(render(128));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ASSERT_TRUE(modeler->getLoadStatus() == NAMProcessor::LoadStatus::ready);
+            // Alternate between interrupting crossfades and rendering full device blocks.
+            if (round % 2 == 0) {
+                ASSERT_TRUE(render(128));
+            } else {
+                ASSERT_TRUE(render(blockSize));
+                ASSERT_TRUE(output != input);
+            }
+        }
+    }
+    return true;
+}
+
 bool testWaveform() {
     DSPEngine engine;
     constexpr int blockSize = 127;
@@ -452,6 +494,7 @@ int main() {
     RUN_TEST(testNaNInfRobustness);
     RUN_TEST(testNAMModelLoading);
     RUN_TEST(testNAMModelSelection);
+    RUN_TEST(testNAMFrequentSwitching);
     RUN_TEST(testWaveform);
     RUN_TEST(testPatchRouting);
 
